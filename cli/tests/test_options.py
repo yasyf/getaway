@@ -122,6 +122,11 @@ def api_key(getaway_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(seats.API_KEY_ENV, "pro_test")
 
 
+@pytest.fixture
+def cli_clock(monkeypatch: pytest.MonkeyPatch, frozen_clock: Callable) -> None:
+    monkeypatch.setattr(options, "utcnow", frozen_clock)
+
+
 @pytest.mark.parametrize(
     ("cabins", "expected"),
     [
@@ -152,9 +157,18 @@ def test_candidates_filter_cabin_seats_and_hard_avoids(cabins: dict, expected: l
     assert [cand["cabin"] for cand in picked] == expected
 
 
-def test_diversified_leads_with_each_programs_best_before_second_dates() -> None:
-    ordered = options._diversified(options._candidates(ROWS, "J", party=1, hard_avoid=set()))
-    assert [cand["id"] for cand in ordered] == ["ua1", "ac1", "lh1", "ua2"]
+@pytest.mark.parametrize(
+    ("window", "expected"),
+    [
+        pytest.param((D1, D2), ["ua1", "ac1", "lh1", "ua2"], id="whole-window"),
+        pytest.param((D2, D2), ["ua2", "ua1", "ac1", "lh1"], id="window-dates-lead-padding"),
+    ],
+)
+def test_diversified_leads_with_each_programs_best_before_second_dates(
+    window: tuple[str, str], expected: list[str]
+) -> None:
+    candidates = options._candidates(ROWS, "J", party=1, hard_avoid=set())
+    assert [cand["id"] for cand in options._diversified(candidates, window)] == expected
 
 
 @respx.mock
@@ -461,7 +475,7 @@ def test_options_report_honest_search_states(
 
 
 @respx.mock
-def test_options_cli_stops_at_the_floor_before_searching(api_key: None) -> None:
+def test_options_cli_stops_at_the_floor_before_searching(api_key: None, cli_clock: None) -> None:
     store.connect(paths.cache_db()).record_quota("/search", 100)
     search = respx.get(SEARCH_URL).mock(return_value=search_page(ROWS))
     args = ["--origin", "SFO", "--dest", "ZRH", "--start", D1, "--end", D2, "--cabin", "business"]
@@ -477,7 +491,7 @@ def test_options_cli_stops_at_the_floor_before_searching(api_key: None) -> None:
 
 @respx.mock
 def test_options_cli_keeps_expanded_options_when_the_floor_stops_expansion(
-    api_key: None,
+    api_key: None, cli_clock: None
 ) -> None:
     respx.get(SEARCH_URL).mock(return_value=search_page(ROWS, remaining="101"))
     mock_trip("ua1", trip_payload(60000, NONSTOP), remaining="100")
@@ -504,7 +518,7 @@ def test_options_cli_keeps_expanded_options_when_the_floor_stops_expansion(
 
 
 @respx.mock
-def test_options_cli_ingests_rows_under_the_trip_label(api_key: None) -> None:
+def test_options_cli_ingests_rows_under_the_trip_label(api_key: None, cli_clock: None) -> None:
     respx.get(SEARCH_URL).mock(return_value=search_page(ROWS))
     respx.get(url__regex=rf"{TRIPS_URL}/.*").mock(
         return_value=httpx.Response(200, json=trip_payload(60000, NONSTOP))
@@ -527,12 +541,254 @@ def test_options_cli_ingests_rows_under_the_trip_label(api_key: None) -> None:
         pytest.param(["--start", D2, "--end", D1], id="start-after-end"),
         pytest.param(["--start", D1, "--end", D2, "--trip", "geneva"], id="trip-without-label"),
         pytest.param(["--start", D1, "--end", D2, "--label", "outbound"], id="label-without-trip"),
+        pytest.param(
+            ["--start", "2026-07-10", "--end", "2026-07-12"], id="window-ends-before-today"
+        ),
     ],
 )
 @respx.mock
-def test_options_cli_rejects_usage_before_any_request(extra: list[str], api_key: None) -> None:
+def test_options_cli_rejects_usage_before_any_request(
+    extra: list[str], api_key: None, cli_clock: None
+) -> None:
     search = respx.get(SEARCH_URL).mock(return_value=search_page(ROWS))
     args = ["--origin", "SFO", "--dest", "ZRH", "--cabin", "business", *extra]
     result = CliRunner().invoke(options.options_cmd, args)
     assert result.exit_code == EXIT_USAGE
     assert search.called is False
+
+
+WINDOW_ROWS = [
+    api_row("lh-in1", "SFO", "ZRH", D1, "lufthansa", {"J": {"mileage": "78967", "seats": 0}}),
+    api_row("lh-in2", "SFO", "ZRH", D2, "lufthansa", {"J": {"mileage": "78967", "seats": 1}}),
+    api_row(
+        "lh-pad",
+        "SFO",
+        "ZRH",
+        "2026-09-06",
+        "lufthansa",
+        {"J": {"mileage": "78967", "seats": 6, "direct": True}},
+    ),
+    api_row(
+        "ua-pad",
+        "SFO",
+        "ZRH",
+        "2026-09-06",
+        "united",
+        {"J": {"mileage": "88000", "seats": 9, "direct": True}},
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("top", "lh_in1_payload", "expected", "truncation"),
+    [
+        pytest.param(
+            3,
+            trip_payload(78967, LH_SEGMENTS, remaining=0),
+            [("lh-in1", True), ("lh-in2", True), ("lh-pad", False)],
+            None,
+            id="window-picks-lead-padding-fills",
+        ),
+        pytest.param(
+            3,
+            {"data": None, "booking_links": []},
+            [("lh-in2", True), ("lh-pad", False), ("ua-pad", False)],
+            {"in_window": {"considered": 2, "kept": 1, "no_itinerary": 1}},
+            id="no-itinerary-cut-disclosed",
+        ),
+        pytest.param(
+            1,
+            trip_payload(78967, LH_SEGMENTS, remaining=0),
+            [("lh-in1", True)],
+            {"in_window": {"considered": 2, "kept": 1, "not_expanded": 1}},
+            id="full-slots-cut-disclosed",
+        ),
+    ],
+)
+@respx.mock
+def test_options_pick_window_dates_before_padding(
+    top: int,
+    lh_in1_payload: dict,
+    expected: list[tuple[str, bool]],
+    truncation: dict | None,
+    api_key: None,
+    frozen_clock: Callable,
+) -> None:
+    respx.get(SEARCH_URL).mock(return_value=search_page(WINDOW_ROWS))
+    mock_trip("lh-in1", lh_in1_payload)
+    mock_trip("lh-in2", trip_payload(78967, LH_SEGMENTS, remaining=1))
+    mock_trip("lh-pad", trip_payload(78967, NONSTOP, remaining=6))
+    mock_trip("ua-pad", trip_payload(88000, NONSTOP, remaining=9))
+    doc = options.options(["SFO"], ["ZRH"], D1, D2, "business", top=top, pad=2, now=frozen_clock)
+    assert [(opt["id"], opt["in_window"]) for opt in doc["options"]] == expected
+    assert doc.get("truncation") == truncation
+
+
+@respx.mock
+def test_options_prefer_a_programs_in_window_nonstop_over_padding_and_connections(
+    api_key: None, frozen_clock: Callable
+) -> None:
+    rows = [
+        api_row(
+            "ua-pad",
+            "ZRH",
+            "SFO",
+            "2026-09-03",
+            "united",
+            {"J": {"mileage": "88000", "seats": 9, "direct": True}},
+        ),
+        api_row(
+            "ua-in",
+            "ZRH",
+            "SFO",
+            D1,
+            "united",
+            {"J": {"mileage": "88000", "seats": 2, "direct": True}},
+        ),
+    ]
+    respx.get(SEARCH_URL).mock(return_value=search_page(rows))
+    connecting = trip_payload(88000, LH_SEGMENTS)
+    nonstop = trip_payload(88000, NONSTOP)
+    mock_trip("ua-in", {**nonstop, "data": connecting["data"] + nonstop["data"]})
+    padded = mock_trip("ua-pad", nonstop)
+    doc = options.options(["ZRH"], ["SFO"], D1, D2, "business", top=1, pad=1, now=frozen_clock)
+    assert [
+        (opt["id"], opt["in_window"], opt["connections"], opt["segments"][0]["flight_number"])
+        for opt in doc["options"]
+    ] == [("ua-in", True, 0, "UA934")]
+    assert padded.called is False
+
+
+@pytest.mark.parametrize(
+    ("currency", "expected"),
+    [
+        pytest.param(
+            {"TaxesCurrency": "USD"},
+            {"taxes_per_person": {"amount_minor": 5610, "currency": "USD"}},
+            id="reported-currency",
+        ),
+        pytest.param(
+            {},
+            {"taxes_per_person": None, "taxes_note": "american does not report a taxes currency"},
+            id="unreported-currency-has-no-amount",
+        ),
+    ],
+)
+@respx.mock
+def test_options_taxes_carry_a_currency_or_say_it_is_unreported(
+    currency: dict, expected: dict, api_key: None, frozen_clock: Callable
+) -> None:
+    row = api_row("aa1", "SFO", "ZRH", D1, "american", {"J": {"mileage": "57500", "seats": 2}})
+    respx.get(SEARCH_URL).mock(return_value=search_page([row]))
+    payload = trip_payload(57500, NONSTOP)
+    trip = {key: value for key, value in payload["data"][0].items() if key != "TaxesCurrency"}
+    mock_trip("aa1", {**payload, "data": [trip | currency]})
+    doc = options.options(["SFO"], ["ZRH"], D1, D1, "business", pad=0, now=frozen_clock)
+    (opt,) = doc["options"]
+    assert {key: opt[key] for key in ("taxes_per_person", "taxes_note") if key in opt} == expected
+
+
+@pytest.mark.parametrize(
+    ("pages", "searched"),
+    [
+        pytest.param(
+            [search_page([api_row("t1", "SFO", "ZRH", "2026-07-14", "united", {})])],
+            [{"start": "2026-07-13", "end": "2026-07-17"}],
+            id="padding-stops-at-today",
+        ),
+        pytest.param(
+            [search_page([])] * 3,
+            [
+                {"start": "2026-07-13", "end": "2026-07-17"},
+                {"start": "2026-07-13", "end": "2026-07-24"},
+                {"start": "2026-07-13", "end": "2026-07-31"},
+            ],
+            id="widening-stops-at-today",
+        ),
+    ],
+)
+@respx.mock
+def test_options_never_search_or_list_dates_before_today(
+    pages: list[httpx.Response], searched: list[dict], api_key: None, frozen_clock: Callable
+) -> None:
+    search = respx.get(SEARCH_URL).mock(side_effect=pages)
+    doc = options.options(
+        ["SFO"], ["ZRH"], "2026-07-14", "2026-07-14", "business", pad=3, now=frozen_clock
+    )
+    assert [
+        (call.request.url.params["start_date"], call.request.url.params["end_date"])
+        for call in search.calls
+    ] == [(span["start"], span["end"]) for span in searched]
+    assert doc["searched"] == searched
+    assert doc["calendar"][0]["date"] == "2026-07-13"
+
+
+def ranked(
+    oid: str,
+    miles: int,
+    taxes: tuple[int, str] | None,
+    *,
+    connections: int = 0,
+    in_window: bool = True,
+) -> dict:
+    return {
+        "id": oid,
+        "date": D1,
+        "in_window": in_window,
+        "connections": connections,
+        "miles_per_person": miles,
+        "taxes_per_person": (
+            {"amount_minor": taxes[0], "currency": taxes[1]} if taxes is not None else None
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("picked", "expected"),
+    [
+        pytest.param(
+            [ranked("lh", 78967, (155400, "USD")), ranked("ua", 88000, (2780, "USD"))],
+            ["ua", "lh"],
+            id="band-tie-orders-by-fees",
+        ),
+        pytest.param(
+            [ranked("lh", 70000, (155400, "USD")), ranked("ua", 88000, (2780, "USD"))],
+            ["lh", "ua"],
+            id="beyond-band-keeps-miles",
+        ),
+        pytest.param(
+            [ranked("lh", 78967, (155400, "USD")), ranked("ac", 80000, (2000, "CAD"))],
+            ["lh", "ac"],
+            id="mismatched-currency-keeps-miles",
+        ),
+        pytest.param(
+            [
+                ranked("lh", 60000, (155400, "USD")),
+                ranked("aa", 57500, None),
+                ranked("ua", 62000, (2780, "USD")),
+            ],
+            ["aa", "ua", "lh"],
+            id="unreported-currency-keeps-its-slot",
+        ),
+        pytest.param(
+            [
+                ranked("ua", 88000, (2780, "USD"), connections=1),
+                ranked("lh", 78967, (155400, "USD")),
+            ],
+            ["lh", "ua"],
+            id="connections-tier-outranks-fees",
+        ),
+        pytest.param(
+            [
+                ranked("ua", 78967, (2780, "USD"), in_window=False),
+                ranked("lh", 88000, (155400, "USD")),
+            ],
+            ["lh", "ua"],
+            id="window-tier-outranks-fees",
+        ),
+    ],
+)
+def test_ordered_breaks_band_ties_on_same_currency_fees(
+    picked: list[dict], expected: list[str]
+) -> None:
+    assert [option["id"] for option in options._ordered(picked)] == expected

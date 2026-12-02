@@ -26,6 +26,10 @@ search path, and five hardenings from recorded papercuts are codified in it:
   reports no flights, so the bridge patches that parser to raise instead: the pair is ``blocked``
   like a 429 and counts toward the same streak, while a real empty answer (the wire format with no
   flight rows) stays "no results returned".
+* **An empty answer after a block is the block again.** Once any pair in a run is ``blocked``, a
+  later fli reply with no priced rows is ``blocked`` too and counts toward the streak: a flagged
+  client also gets well-formed empty answers. With no earlier block, it stays "no results
+  returned".
 
 Spends no seats.aero quota. The cabin a cash leg is quoted in is the planner's per-leg call,
 recorded as the leg's ``cabin``: one cabin, or a list whose cabins compete as distinct quotes. Each
@@ -56,6 +60,7 @@ _ALIAS_TO = "OKA"
 _TOP_N = 5
 _HTTP_TOO_MANY_REQUESTS = 429
 _FLI_STOP_AFTER_BLOCKED = 3
+_EMPTY_AFTER_BLOCK = "blocked: fli returned no results after a block earlier in this run"
 MAX_CASH_SEARCHES = 24
 DEFAULT_CASH_TOP = 3
 _DATE = click.DateTime(formats=["%Y-%m-%d"])
@@ -176,6 +181,7 @@ def _block_reason(err: Exception) -> str | None:
 class _FallbackSearch:
     def __init__(self) -> None:
         self.blocked_streak = 0
+        self.seen_block = False
 
     def __call__(self, origin: str, dest: str, date: str, cabin: str) -> _SearchOutcome:
         if self.blocked_streak >= _FLI_STOP_AFTER_BLOCKED:
@@ -189,11 +195,16 @@ class _FallbackSearch:
         except Exception as err:
             blocked = _block_reason(err)
             self.blocked_streak = self.blocked_streak + 1 if blocked else 0
+            self.seen_block = self.seen_block or blocked is not None
             reason = blocked or f"search error: {err}"
             return _fallback(origin, dest, date, cabin, reason, blocked is not None)
-        self.blocked_streak = 0
         if _priced(results):
+            self.blocked_streak = 0
             return _SearchOutcome(results, "fli")
+        if self.seen_block:
+            self.blocked_streak += 1
+            return _fallback(origin, dest, date, cabin, _EMPTY_AFTER_BLOCK, blocked=True)
+        self.blocked_streak = 0
         return _fallback(origin, dest, date, cabin, "no results returned", blocked=False)
 
 
@@ -424,8 +435,9 @@ def cash_cmd(
 
     Searches every origin against every other dest on each date (repeated --date, or a
     --start/--end range) in each --cabin, and prints the --top fares per search plus a failure row
-    per unpriced one; a Google block is a non-retryable "blocked" failure, and three in a row stop
-    fli for the rest of the call. Refuses more than 24 searches (pairs x dates x cabins). Exits 4
+    per unpriced one; a Google block is a non-retryable "blocked" failure, as is an empty answer
+    after one, and three in a row stop fli for the rest of the call. Refuses more than 24
+    searches (pairs x dates x cabins). Exits 4
     after printing the document when nothing priced.
     """
     doc = cash(origins, dests, _quote_dates(dates, start, end), cabins, top=top)

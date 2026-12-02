@@ -1,8 +1,9 @@
 import os
 import re
 import subprocess
+from pathlib import Path
 
-from getaway import prefs
+from getaway import paths, prefs
 
 _OP_PREFIX = "op://"
 _KEY_RE = re.compile(r"[!-~]+")
@@ -39,6 +40,10 @@ def _security(argv: list[str], stdin: str | None = None) -> subprocess.Completed
         )
     except FileNotFoundError:
         raise AuthError("macOS security CLI not found on PATH") from None
+
+
+def _cache_lock_path(env_var: str) -> Path:
+    return paths.getaway_home() / f"keychain-{env_var}"
 
 
 def _keychain_read(env_var: str, ref: str) -> str | None:
@@ -78,7 +83,9 @@ def resolve(env_var: str, prefs_key: str, service: str) -> str:
     """Resolve the API key for ``service`` from ``env_var``, else the preferences 1Password ref.
 
     A key read through 1Password is cached in the macOS login Keychain under the ref, so later
-    calls read it without a 1Password prompt; a changed ref misses the cache.
+    calls read it without a 1Password prompt; a changed ref misses the cache. A cache miss takes
+    an exclusive file lock and re-reads the Keychain inside it, so concurrent cold starts prompt
+    1Password once; a cache hit takes no lock.
     """
     key = os.environ.get(env_var)
     if key:
@@ -97,8 +104,12 @@ def resolve(env_var: str, prefs_key: str, service: str) -> str:
     cached = _keychain_read(env_var, ref)
     if cached is not None:
         return validate(cached, service)
-    key = validate(_op_read(ref), service)
-    _keychain_store(env_var, ref, key)
+    with paths.locked(_cache_lock_path(env_var)):
+        cached = _keychain_read(env_var, ref)
+        if cached is not None:
+            return validate(cached, service)
+        key = validate(_op_read(ref), service)
+        _keychain_store(env_var, ref, key)
     return key
 
 

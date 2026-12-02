@@ -606,6 +606,10 @@ SOFT_BLOCKED = (
     "blocked: Google Flights answered with a page that is not flights data; "
     "fallback: no serpapi key"
 )
+EMPTY_AFTER_BLOCK = (
+    "blocked: fli returned no results after a block earlier in this run; fallback: no serpapi key"
+)
+EMPTY = "no results returned; fallback: no serpapi key"
 
 
 @pytest.mark.parametrize(
@@ -674,15 +678,97 @@ def test_blocked_streak_stops_fli_and_records_remaining_pairs_blocked(
 
 
 @pytest.mark.parametrize(
+    ("responses", "fli_dates", "failures"),
+    [
+        pytest.param(
+            [http_error(429), [], http_error(429)],
+            ["2026-09-10", "2026-09-11", "2026-09-12"],
+            [
+                failure_row("2026-09-10", BLOCKED, retryable=False),
+                failure_row("2026-09-11", EMPTY_AFTER_BLOCK, retryable=False),
+                failure_row("2026-09-12", BLOCKED, retryable=False),
+                failure_row("2026-09-13", SKIPPED, retryable=False),
+                failure_row("2026-09-14", SKIPPED, retryable=False),
+            ],
+            id="empty-after-block-is-blocked-and-streaks",
+        ),
+        pytest.param(
+            [[], http_error(429), http_error(429), http_error(429)],
+            ["2026-09-10", "2026-09-11", "2026-09-12", "2026-09-13"],
+            [
+                failure_row("2026-09-10", EMPTY, retryable=True),
+                failure_row("2026-09-11", BLOCKED, retryable=False),
+                failure_row("2026-09-12", BLOCKED, retryable=False),
+                failure_row("2026-09-13", BLOCKED, retryable=False),
+                failure_row("2026-09-14", SKIPPED, retryable=False),
+            ],
+            id="empty-before-any-block-stays-retryable",
+        ),
+    ],
+)
+def test_an_empty_reply_after_a_block_is_the_block_again(
+    getaway_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    responses: list[list | SearchHTTPError],
+    fli_dates: list[str],
+    failures: list[dict],
+) -> None:
+    make_trip()
+    write_onward(dated_pairs(5))
+    replies = iter(responses)
+    fli_calls: list[str] = []
+
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
+        fli_calls.append(date)
+        reply = next(replies)
+        if isinstance(reply, SearchHTTPError):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(bridge, "_search_flights", fli_search)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: None)
+
+    assert bridge.run(SLUG, "outbound", now=clock()) == {"quotes": 0, "failures": 5}
+    assert fli_calls == fli_dates
+    assert bridge_out()["failures"] == failures
+
+
+def test_an_empty_reply_after_a_block_still_falls_back_to_serpapi(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_trip()
+    write_onward(dated_pairs(2))
+    replies = iter([http_error(429), []])
+    serp_dates: list[str] = []
+
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
+        reply = next(replies)
+        if isinstance(reply, SearchHTTPError):
+            raise reply
+        return reply
+
+    def serp_search(
+        origin: str, dest: str, date: str, cabin: str, api_key: str | None = None
+    ) -> list:
+        serp_dates.append(date)
+        return [fake_result(150.0)]
+
+    monkeypatch.setattr(bridge, "_search_flights", fli_search)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: "serp-key")
+    monkeypatch.setattr(bridge.serp, "search", serp_search)
+
+    assert bridge.run(SLUG, "outbound", now=clock()) == {"quotes": 2, "failures": 0}
+    assert serp_dates == ["2026-09-10", "2026-09-11"]
+    assert [(q["date"], q["source"]) for q in bridge_out()["quotes"]] == [
+        ("2026-09-10", "serpapi"),
+        ("2026-09-11", "serpapi"),
+    ]
+
+
+@pytest.mark.parametrize(
     ("reset", "reset_failure"),
     [
         ([fake_result(120.0)], None),
-        (
-            [],
-            failure_row(
-                "2026-09-12", "no results returned; fallback: no serpapi key", retryable=True
-            ),
-        ),
         (
             http_error(503),
             failure_row(
@@ -692,7 +778,7 @@ def test_blocked_streak_stops_fli_and_records_remaining_pairs_blocked(
             ),
         ),
     ],
-    ids=["priced", "empty", "http-503"],
+    ids=["priced", "http-503"],
 )
 def test_non_blocked_fli_response_resets_the_streak(
     getaway_home: Path,

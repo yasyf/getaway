@@ -150,7 +150,7 @@ def _normalize_trip(availability_id: str, payload: Row, cabin: str) -> Row:
     ]
     if not matching:
         raise NoData(f"no {cabin} itinerary for {availability_id}")
-    trip = min(matching, key=lambda t: t["MileageCost"])
+    trip = min(matching, key=lambda t: (t["MileageCost"], len(t["AvailabilitySegments"])))
     segments = sorted(trip["AvailabilitySegments"], key=lambda seg: seg["Order"])
     return {
         "id": availability_id,

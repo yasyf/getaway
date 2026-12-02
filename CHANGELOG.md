@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Answer first. `getaway options` answers one direction in one call and
   one key resolve. It runs a padded, comma-listed `/search` over every
   cabin and picks rows in the preferred cabin or above, spread across
-  programs and dates (nonstop, then fewest connections, then miles). Only
+  programs and dates (stated dates first, then nonstop, fewest
+  connections, and miles). Only
   the top picks expand through `/trips`, and each option carries the bank
   transfer paths that fund it, with the afford position when balances are
   on file. A
@@ -46,6 +47,28 @@ annotated outbounds. This is a clean cutover: a pre-v2
 onboarding, and in-flight v1 trips are discarded, not migrated.
 
 ### Changed
+- `getaway options` picks rows on the stated dates first, as long as
+  they can seat the party, and fills the remaining slots from padded
+  dates. Options are ordered in-window, then nonstop, then fewest
+  connections, then miles. Within one of those tiers, miles within 15%
+  count as tied and same-currency taxes order the tie, so a four-figure
+  surcharge no longer leads a near-identical itinerary with small fees.
+  An in-window row left out is counted under
+  `truncation.in_window` by reason. The padded search and its widening
+  never reach a date before today.
+- A `/trips` expansion that finds several itineraries at the same miles
+  now keeps the one with the fewest segments, so a nonstop availability
+  no longer expands to a connection.
+- `getaway options` prints `taxes_per_person: null` with a `taxes_note`
+  when a program reports taxes without a currency (`american`), instead
+  of a bare amount.
+- `getaway cash` and the trip bridge treat an empty fli answer that
+  follows a block in the same run as `blocked`, not as a retryable
+  `no results returned`. It counts toward the three-block stop and still
+  falls back to SerpApi when a key is on file.
+- Parallel key resolves on a cold Keychain cache take a file lock and
+  re-read the Keychain inside it, so 1Password prompts once. A cache hit
+  takes no lock.
 - The block pack rebuilds on cc-present host API 2 (pack 0.2.0): every
   block styles through the host's theme tokens with a one-bold-line
   summary tier and expand-on-demand disclosure, carries an inline note

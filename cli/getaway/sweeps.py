@@ -381,8 +381,12 @@ def _completeness(states: dict) -> str:
     return "searched_empty"
 
 
-def _sweep_leg(client: SeatsClient, leg: Leg, plan: dict) -> dict:
+def _sweep_leg(client: SeatsClient, leg: Leg, plan: dict, earliest: str | None = None) -> dict:
+    """Sweep one leg's window, widening an empty one up to the auto-widen budget; with
+    ``earliest``, neither the window nor a widen reaches before that date."""
     start, end = leg["window"]
+    if earliest is not None:
+        start = max(start, earliest)
     rows: list[dict] = []
     seen_ids: set[str] = set()
     searched: list[dict] = []
@@ -447,6 +451,8 @@ def _sweep_leg(client: SeatsClient, leg: Leg, plan: dict) -> dict:
             break
         widen += 1
         start = _shift_date(start, -DATE_WIDEN_STEP_DAYS)
+        if earliest is not None:
+            start = max(start, earliest)
         end = _shift_date(end, DATE_WIDEN_STEP_DAYS)
     states = _search_states(leg, rows, has_more, stop)
     return {

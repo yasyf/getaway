@@ -1,4 +1,5 @@
 import json
+import threading
 import traceback
 import types
 from pathlib import Path
@@ -85,8 +86,10 @@ def test_keychain_miss_reads_op_and_caches_the_key_off_argv(
     assert captured["argv"] == ["op", "read", OP_REF]
     assert captured["kwargs"] == {"capture_output": True, "text": True, "errors": "replace"}
     assert keychain.items == {(KEYCHAIN_SERVICE, OP_REF): "example_resolved_secret"}
+    find = ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", OP_REF, "-w"]
     assert keychain.calls == [
-        (["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", OP_REF, "-w"], None),
+        (find, None),
+        (find, None),
         (
             ["security", "-i"],
             f'add-generic-password -U -s "{KEYCHAIN_SERVICE}" -a "{OP_REF}" '
@@ -139,6 +142,46 @@ def test_keychain_cache_is_keyed_by_the_op_ref(
     assert _resolve() == expected_key
     assert op_calls == expected_op_calls
     assert keychain.items == expected_items
+
+
+def test_cache_hit_takes_no_lock(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
+) -> None:
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    _write_prefs_ref(OP_REF)
+    keychain.items[(KEYCHAIN_SERVICE, OP_REF)] = "example_cached_secret"
+    monkeypatch.setattr(keys.paths, "locked", _forbidden)
+    assert _resolve() == "example_cached_secret"
+
+
+def test_cold_start_waits_on_a_peers_lock_and_reuses_its_cached_key(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
+) -> None:
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    _write_prefs_ref(OP_REF)
+    missed = threading.Event()
+    fake_run = keychain.run
+
+    def _signal_miss(argv: list[str], **kwargs: object) -> object:
+        result = fake_run(argv, **kwargs)
+        if argv[1] == "find-generic-password":
+            missed.set()
+        return result
+
+    monkeypatch.setattr(keys.subprocess, "run", _signal_miss)
+    resolved: list[str] = []
+    with paths.locked(keys._cache_lock_path(ENV_VAR)):
+        worker = threading.Thread(target=lambda: resolved.append(_resolve()))
+        worker.start()
+        assert missed.wait(timeout=5)
+        keychain.items[(KEYCHAIN_SERVICE, OP_REF)] = "example_peer_secret"
+    worker.join(timeout=5)
+    assert resolved == ["example_peer_secret"]
+    assert (getaway_home / f"keychain-{ENV_VAR}.lock").exists()
+    assert [argv[1] for argv, _ in keychain.calls] == [
+        "find-generic-password",
+        "find-generic-password",
+    ]
 
 
 def test_forget_evicts_so_the_next_resolve_rereads_op(
