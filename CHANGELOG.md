@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Answer first. `getaway options` answers one direction in one call and
+  one key resolve. It runs a padded, comma-listed `/search` over every
+  cabin and picks rows in the preferred cabin or above, spread across
+  programs and dates (nonstop, then fewest connections, then miles). Only
+  the top picks expand through `/trips`, and each option carries the bank
+  transfer paths that fund it, with the afford position when balances are
+  on file. A
+  per-date calendar shows every program's cheapest preferred-cabin row
+  across the padded window, so a bargain two days off is visible beside
+  the stated dates. The skill now leads with it: an ask with concrete
+  endpoints gets per-direction options, booking links, and the exact
+  transfer to make in chat within minutes, and asks at most one question
+  after showing them. The intake board and compiled workflow stay as the
+  deep path for open-ended asks.
+
 The journey engine: one dispatch plans the whole trip — outbound,
 return, hybrids, and hotel stays — as ranked journeys instead of
 annotated outbounds. This is a clean cutover: a pre-v2

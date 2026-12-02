@@ -1,12 +1,12 @@
 ---
 name: getaway
-description: Plans award trips with judgment — flights across 28 mileage programs via seats.aero, hotel award stays via rooms.aero. Triggers on the dense trip ask — "I want to go away for roughly a week... warm, beachy, cheap points tickets for business class... avoid the common places we always go like seoul or tokyo" — and whenever the user wants to plan a flight or trip on points or miles, find award availability between airports or across a region ("west coast to Asia"), plan a round trip or open jaw in one pass, get creative with routings (lie flat on points to a hub like NRT with a cash hop onward, two awards stitched across programs), find hotel award nights at the destination, weigh how interesting the layover city is, price a cash positioning flight, compare mileage programs for a route, pull booking links or taxes for an award, or resume a trip already in planning — or mentions seats.aero or rooms.aero. Needs a seats.aero Pro API key, from SEATS_AERO_API_KEY or a 1Password reference in ~/.getaway/preferences.json.
+description: Plans award trips with judgment — flights across 28 mileage programs via seats.aero, hotel award stays via rooms.aero. Triggers on a concrete ask with named places and dates — "need to get to geneva this weekend... SFO → zurich/geneva in business, same on the way back" — on the dense trip ask — "I want to go away for roughly a week... warm, beachy, cheap points tickets for business class... avoid the common places we always go" — and whenever the user wants award options each way, a flight or trip on points or miles, award availability across a region ("west coast to Asia"), a round trip or open jaw, creative routings (lie flat on points to a hub with a cash hop onward, two awards stitched), hotel award nights, a cash positioning flight, mileage programs compared for a route, booking links or taxes for an award, or to resume a trip — or mentions seats.aero or rooms.aero. Needs a seats.aero Pro API key, from SEATS_AERO_API_KEY or a 1Password reference in ~/.getaway/preferences.json.
 allowed-tools: Bash(uv:*), Bash(op:*), Agent, Workflow
 ---
 
 # getaway
 
-Plan award trips as a travel agent with judgment, not a search box: parse the one-sentence ask, sweep seats.aero, compose whole journeys — outbound, return, cash hops, hotel nights — and weigh what the user weighs — balances, seat quality, layover length and how interesting the layover city is, cash-fare anomalies, expiring instruments — with per-trip emphasis. The engine is the bundled Python CLI:
+Plan award trips as a travel agent with judgment, not a search box. An ask with concrete endpoints gets real options in chat within a couple of minutes, one CLI call per direction ("Answer first"). An open-ended ask takes the deep path, which sweeps seats.aero and composes whole journeys (outbound, return, cash hops, hotel nights). It weighs what the user weighs, with per-trip emphasis: balances, seat quality, layover length and how interesting the layover city is, cash-fare anomalies, expiring instruments. The engine is the bundled Python CLI:
 
 ```bash
 CLI="uv run --project $CLAUDE_PLUGIN_ROOT/cli getaway"
@@ -19,7 +19,28 @@ Run that `prefs status` once at the main level before anything fans out: the fir
 
 The CLI resolves the seats.aero Pro key itself: the `SEATS_AERO_API_KEY` environment variable wins when set; otherwise it reads the `op_ref` preference — a 1Password reference like `op://Vault/item/field` — with `op read`. Exit 2 means no key resolved: relay the printed remedy and stop, since nothing works without one.
 
-`prefs status` prints `{"configured": false}` (exit 1) when no balances are on file. Offer the `getaway:onboard` skill ([../onboard/SKILL.md](../onboard/SKILL.md)) before planning — skippable; a decline means planning proceeds without affordability grounding, and balances never gate a search anyway.
+`prefs status` prints `{"configured": false}` (exit 1) when no balances are on file. That never gates an answer: show the options first, then add a one-line footnote pointing at `/getaway:onboard` ([../onboard/SKILL.md](../onboard/SKILL.md)) so the next answer can say which transfers the user's balances cover.
+
+## Answer first
+
+Any ask with concrete endpoints gets options in chat before any board, workflow, or question. The case that set this rule, verbatim: "need to get to geneva this weekend, need to be at the bucherer store for 3 hours while it's open, as direct as possible, SFO → zurich/geneva/nearby in business then a train or plane, same on the way back, minimise time away."
+
+1. Find the real constraint yourself: here, three hours inside the store's opening hours; elsewhere a meeting, a wedding, a hotel check-in. Pick the gateways the ask implies: the named city plus the hubs a train or short flight connects to it (Geneva: GVA, ZRH, BSL, LYS, MXP). Look up what you must, such as opening hours or the ground transfer time, in parallel with the first searches, never before them.
+2. Run `options` once per direction, both in one message. Outbound and return are independent problems unless the user ties them:
+
+   ```bash
+   $CLI options --origin SFO --dest GVA,ZRH,BSL,LYS,MXP --start 2026-12-04 --end 2026-12-05 --cabin business --party 1
+   $CLI options --origin GVA,ZRH,BSL,LYS,MXP --dest SFO --start 2026-12-06 --end 2026-12-07 --cabin business --party 1
+   ```
+
+   Each call is one process and one key resolve. It runs one comma-listed `/search` across every cabin, with `--pad` days (default 3) searched either side of the window, and expands only the `--top` picks (default 6) to real itineraries. Picks come from the preferred cabin or above, spread across programs and dates, ordered nonstop first, then fewest connections, then miles. That is a retrieval order for a first look, not the rank lanes. Each option carries flights with local clocks and aircraft, seats, taxes in minor units with currency, booking links, and `fetched_at`. Its `funding` lists the bank transfer paths into its program, sized for the party, with the afford position when balances are on file. `calendar` gives each program's cheapest preferred-cabin row for every searched date, empty dates included. `search_state` uses the honest states. A direction usually costs one search call plus one call per option not already cached; a truncated page, an empty window (it widens a week each side, up to twice), or a pick with no itinerary in its cabin adds calls. A quota-floor stop still prints what it has, then exits 1. Add `--trip <slug> --label outbound` (or `return`) when the rows belong to a trip.
+3. Put the options in chat. Per direction, a short table: program, miles, fees, flights with times, seats, and whether each fits the constraint ("lands GVA 11:10, store open until 18:00: fits"). Under it, the booking link and the exact funding instruction built from `funding` ("transfer 60,000 Chase Ultimate Rewards to United, 1:1"); when `bank_transferable` is false, say that no bank transfers in. When the stated dates are thin, lift the standout from `calendar` ("nothing nonstop on the 4th; 62.5k nonstop on the 7th"). Say what is stale or unverified: `availability_updated_at` is when seats.aero last saw the space, and `unknown` seats need a live check.
+4. Ask only what the options make necessary, after showing them, in one `AskUserQuestion` at most. Never gate the first answer on an intake board, onboarding, or balances; missing balances are a footnote with the `/getaway:onboard` pointer.
+5. Price cash only when the user wants cash or the awards are absent or poor, and then in the cabin they would sit in.
+
+## The deep path
+
+Take the deep path for an open-ended ask: a region or a vibe, hotels in scope, many shapes competing (gateway hybrids, open jaws, stitches), or the user asking for whole journeys compared. It is the intake board plus the compiled workflow, worked in "The canonical walk" below. A fast-path answer can lead into it: `cache query` answers follow-ups over the fast path's rows at zero quota, and the deep path's expand re-uses the fast path's expanded itineraries from the cache for six hours. Its sweeps still make their own `/search` calls.
 
 ## CLI map
 
@@ -29,6 +50,7 @@ The CLI resolves the seats.aero Pro key itself: the `SEATS_AERO_API_KEY` environ
 |---|---|
 | `prefs` | Durable preferences: `show`, `status`, `set` (JSON patch on stdin), `set-balance`, `set-status`, `instrument-add` (JSON on stdin)/`instrument-list`/`instrument-remove` |
 | `trip` | Per-trip memory: `new`, `set` (patch on stdin), `show`, `list`, `log`, `profile`, `resume`, `status`, `current`, `done`, `compile`/`explain` (the node graph), `phase-check`/`phase-done`, `artifact read`/`write`/`list`, `finalize` |
+| `options` | The fast path: one direction's expanded award options, funding lines, and a per-date calendar in one call |
 | `search`, `availability`, `routes` | Raw seats.aero calls; `search` and `availability` ingest into the cache |
 | `sweep` | Leg sweeps derived from the plan: `sweep plan <slug>`, `sweep run <slug> <key>` — keys are `<leg-id>[:<label>]` (e.g. `outbound:asia`, `hop`, `return`) |
 | `shortlist` | Shortlist over a leg's sweep rows: `shortlist run <slug> --leg <leg-id>`, `shortlist onward <slug> --leg <leg-id>` |
@@ -56,9 +78,9 @@ Artifacts namespace by leg — `legs/outbound/sweep-<label>.json`, `legs/return/
 
 Climb one rung at a time, only when the rung below cannot express the work:
 
-1. Batch into one call. Comma-list destinations — one `search` covers a whole bucket. Call count beats latency; parallelism buys latency, never extra calls.
+1. Batch into one call. Comma-list destinations — one `options` answers a whole direction, one `search` covers a whole bucket. Call count beats latency; parallelism buys latency, never extra calls.
 2. Parallel subagents (the Agent tool, one message, N calls) for independent one-off lookups: per-destination WebSearch enrichment, a one-off cash quote. Each brief carries the absolute CLI invocation and the exact commands.
-3. The Workflow tool for every real planning ask. The CLI is the toolbox and `trip compile <slug>` is the contract: it derives the trip's node graph — per-node ready-made commands, artifact dependencies, freshness, quota costs, `requires`, and model routing — and `trip explain <slug>` prints it. The shipped `plan-trip.js` is the codified reference walker for the canonical ask, well-fought but not mandatory; a non-canonical ask (multi-city, positioning-led, a partial refresh) authors its own walker per [references/workflows.md](references/workflows.md).
+3. The Workflow tool for the deep path. The CLI is the toolbox and `trip compile <slug>` is the contract: it derives the trip's node graph — per-node ready-made commands, artifact dependencies, freshness, quota costs, `requires`, and model routing — and `trip explain <slug>` prints it. The shipped `plan-trip.js` is the codified reference walker for the canonical ask, well-fought but not mandatory; a non-canonical ask (multi-city, positioning-led, a partial refresh) authors its own walker per [references/workflows.md](references/workflows.md).
 
 Routing is enforced, not suggested: every compiled node carries `{model, effort}`, and a walker passes it into each `agent()` call. Mechanical node-runners — emitted commands, JSON shaping — run sonnet at low effort; single-fact labeling runs haiku; research and judgment — the evidence collectors, assess, the stays browser walk — run opus at xhigh, or gpt-5.6-terra through the `codex:codex-wrapper` agent type (`researchLane: "terra"`). Fable never runs a trip-planning subagent.
 
@@ -95,7 +117,7 @@ The downstream stages — sweep, shortlist, pairs/bridge, expand, assess, rank, 
 
 ## The canonical walk
 
-The dense canonical ask — warm, beachy, business, avoid the usual — runs end to end below. It is one worked example in conventional ids (`outbound`/`return`), not a mandate: a different shape pins different legs at step 5, and when `plan-trip.js` cannot express the walk, author one per [references/workflows.md](references/workflows.md).
+The deep path for the dense canonical ask — warm, beachy, business, avoid the usual — runs end to end below. It is one worked example in conventional ids (`outbound`/`return`), not a mandate: a different shape pins different legs at step 5, and when `plan-trip.js` cannot express the walk, author one per [references/workflows.md](references/workflows.md).
 
 1. Warm up and check config: `$CLI prefs status` at the main level.
 2. Resume before creating: `$CLI trip list`, and when an open trip matches the ask, `$CLI trip resume <slug>` and skip everything it already pins. Otherwise parse the dense ask clause by clause; [references/planning.md](references/planning.md) works the canonical sentence.

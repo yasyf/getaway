@@ -64,10 +64,13 @@ seat, is an evening gone. Ask once instead:
 Any business award space from SFO to NRT or HND, September 1–14?
 ```
 
-One sweep covers all 28 programs, and every row carries per-cabin
-mileage, remaining seats, and a freshness stamp. Rows land in a local
-cache, so follow-ups — other dates, other cabins — answer without
-spending another API call.
+One call per direction covers all 28 programs and comes back in a
+couple of minutes as bookable options: flight numbers and times, miles
+and taxes, remaining seats, the booking link, and the bank transfer
+that funds each one. Nearby dates ride along in a per-day calendar, so
+a bargain two days off shows up beside the dates you asked for. Rows
+land in a local cache, so follow-ups — other dates, other cabins —
+answer without spending another API call.
 
 ### Spend a stranded points balance
 
@@ -127,8 +130,11 @@ change something.
 
 ## How it plans
 
-Every real ask becomes a trip: the verbatim ask, pinned constraints and
-preference lanes, and a judgment profile derived from both. The bundled
+A concrete ask, named places and rough dates, gets options in chat
+first: one CLI call per direction searches, expands the top picks, and
+attaches the transfer that funds each. An open-ended ask becomes a trip:
+the verbatim ask, pinned constraints and preference lanes, and a
+judgment profile derived from both. The bundled
 CLI compiles each trip into an execution graph — sweeps, shortlists,
 journey composition, evidence, assess, rank — and the shipped workflow
 walks it. Preferences order and annotate but never gate, cost stays

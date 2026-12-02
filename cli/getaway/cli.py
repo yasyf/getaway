@@ -10,6 +10,7 @@ from getaway.enhance import enhance_group
 from getaway.factors import rank_cmd
 from getaway.journeys import expand_group
 from getaway.learnings import learnings_group
+from getaway.options import options_cmd
 from getaway.prefs import prefs_group
 from getaway.quality import quality_group
 from getaway.registry import registry_group
@@ -49,6 +50,7 @@ for group in (
 for command in (
     quota_cmd,
     afford_cmd,
+    options_cmd,
     search_cmd,
     availability_cmd,
     routes_cmd,

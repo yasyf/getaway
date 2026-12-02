@@ -1,6 +1,6 @@
 # Planning
 
-How each planning move works, from the raw ask to the presented board. Command flags live in `--help`; the rulings behind every rule here live in [doctrine.md](doctrine.md).
+How each deep-path planning move works, from the raw ask to the presented board. An ask with concrete endpoints gets fast-path options in chat first ([SKILL.md](../SKILL.md), "Answer first"); everything here applies once the ask turns open-ended or the user wants whole journeys compared. Command flags live in `--help`; the rulings behind every rule here live in [doctrine.md](doctrine.md).
 
 ## Parsing the ask
 
@@ -51,7 +51,7 @@ Transfer first. When a transfer covers the gap, name the bank, the amount, and t
 
 ## Journeys
 
-The journey is the unit of search, ranking, and presentation: one concrete leg per intent — award rows, cash quotes, or both on `either` legs — chained into a whole trip. One dispatch plans the whole thing. A chained leg's endpoints resolve mid-run from the prior leg's reached dests — its shortlist landings, plus its declared concrete dests across a cash boundary — and one comma-listed `/search` call sweeps every candidate endpoint. Composition happens before ranking, so combined cost and symmetric per-leg judgment — seat quality, layovers, transit, on the return too — decide the board.
+On the deep path, the journey is the unit of search, ranking, and presentation: one concrete leg per intent — award rows, cash quotes, or both on `either` legs — chained into a whole trip. One dispatch plans the whole thing. A chained leg's endpoints resolve mid-run from the prior leg's reached dests — its shortlist landings, plus its declared concrete dests across a cash boundary — and one comma-listed `/search` call sweeps every candidate endpoint. Composition happens before ranking, so combined cost and symmetric per-leg judgment — seat quality, layovers, transit, on the return too — decide the board.
 
 Search results are honest per endpoint: `complete`, `searched_empty`, `partial` (a truncated page is not an empty one), `not_run`, or `failed`. An outbound whose return search came back empty becomes an unpaired lead — a trailing board class ordered by outbound mileage, each showing when its return was searched and how stale that answer is. An expired cached empty reads "unverified", and `partial`/`not_run`/`failed` never read as "no space".
 
@@ -82,7 +82,7 @@ The data source is rooms.aero, seats.aero's hotel product: six programs (Hyatt, 
 
 ## The board flow
 
-Present a trip as one live cc-present artifact (the `cc-present:present` skill) and move it through four phases as rounds on that one board: an intake round gathers the ask, a **Finalists** round ranks journeys, a **Head to head** round compares the shortlist, and a **Booking sheet** round delivers the pick. Exactly one shortlist pick skips Head to head and lands on the booking sheet. [boards.md](boards.md) carries the shape of each board — the envelope, the blocks, and JSON that validates; this section is the flow between them.
+A fast-path answer lives in chat and needs no board. On the deep path, present a trip as one live cc-present artifact (the `cc-present:present` skill) and move it through four phases as rounds on that one board: an intake round gathers the ask, a **Finalists** round ranks journeys, a **Head to head** round compares the shortlist, and a **Booking sheet** round delivers the pick. Exactly one shortlist pick skips Head to head and lands on the booking sheet. [boards.md](boards.md) carries the shape of each board — the envelope, the blocks, and JSON that validates; this section is the flow between them.
 
 The spine is doctrine: one artifact per trip, the rounds are the phases, and a row the human has seen never disappears (see [doctrine.md](doctrine.md)). The intake round opens the artifact with `cc-present start --new` — one artifact per trip, and a plain `start` resumes the window's previous artifact instead. Wire event delivery once, at that start, per the `cc-present:present` skill's channel section — don't restate it here.
 

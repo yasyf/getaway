@@ -1,0 +1,516 @@
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+from _api import api_row
+from click.testing import CliRunner
+
+from getaway import options, paths, registry, seats, store
+from getaway.constants import EXIT_NEGATIVE, EXIT_OK, EXIT_USAGE
+
+SEARCH_URL = f"{seats.BASE_URL}/search"
+TRIPS_URL = f"{seats.BASE_URL}/trips"
+D1, D2 = "2026-09-04", "2026-09-05"
+BOOKING_LINKS = [{"label": "Book", "link": "https://example.test/book", "primary": True}]
+ROWS = [
+    api_row(
+        "ua1",
+        "SFO",
+        "ZRH",
+        D1,
+        "united",
+        {"J": {"mileage": "60000", "seats": 4, "direct": True, "airlines": "UA"}},
+    ),
+    api_row(
+        "ua2",
+        "SFO",
+        "ZRH",
+        D2,
+        "united",
+        {"J": {"mileage": "60000", "seats": 4, "direct": True, "airlines": "UA"}},
+    ),
+    api_row(
+        "ac1",
+        "SFO",
+        "ZRH",
+        D1,
+        "aeroplan",
+        {"J": {"mileage": "70000", "seats": 2, "direct": True, "airlines": "LX"}},
+    ),
+    api_row(
+        "lh1",
+        "SFO",
+        "GVA",
+        D1,
+        "lufthansa",
+        {"J": {"mileage": "55000", "seats": 0, "airlines": "LH"}},
+    ),
+]
+UA_SEGMENT = ("UA934", "SFO", "ZRH", f"{D1}T15:40:00Z", f"{D2}T11:10:00Z", 690)
+LH_SEGMENTS = [
+    ("LH455", "SFO", "FRA", f"{D1}T15:30:00Z", f"{D2}T11:15:00Z", 645),
+    ("LH1214", "FRA", "GVA", f"{D2}T13:00:00Z", f"{D2}T14:10:00Z", 70),
+]
+NONSTOP = [UA_SEGMENT]
+
+
+def trip_payload(
+    mileage: int,
+    segments: list[tuple[str, str, str, str, str, int]],
+    remaining: int = 4,
+    cabin: str = "business",
+) -> dict:
+    return {
+        "data": [
+            {
+                "MileageCost": mileage,
+                "TotalTaxes": 5610,
+                "TaxesCurrency": "USD",
+                "RemainingSeats": remaining,
+                "TotalDuration": sum(seg[5] for seg in segments),
+                "AvailabilitySegments": [
+                    {
+                        "FlightNumber": flight,
+                        "OriginAirport": origin,
+                        "DestinationAirport": dest,
+                        "AircraftName": "Boeing 787-9",
+                        "AircraftCode": "789",
+                        "Cabin": cabin,
+                        "DepartsAt": departs,
+                        "ArrivesAt": arrives,
+                        "Duration": minutes,
+                        "Order": order,
+                    }
+                    for order, (flight, origin, dest, departs, arrives, minutes) in enumerate(
+                        segments
+                    )
+                ],
+            }
+        ],
+        "booking_links": BOOKING_LINKS,
+    }
+
+
+def search_page(rows: list[dict], has_more: bool = False, remaining: str = "900") -> httpx.Response:
+    payload: dict = {"data": rows, "hasMore": has_more}
+    if has_more:
+        payload["cursor"] = "c"
+    return httpx.Response(200, json=payload, headers={seats.RATE_LIMIT_HEADER: remaining})
+
+
+def mock_trip(row_id: str, payload: dict, remaining: str = "800") -> respx.Route:
+    return respx.get(f"{TRIPS_URL}/{row_id}").mock(
+        return_value=httpx.Response(200, json=payload, headers={seats.RATE_LIMIT_HEADER: remaining})
+    )
+
+
+def write_prefs(doc: dict) -> None:
+    path = paths.prefs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc))
+
+
+def chase_united() -> dict:
+    return next(e for e in registry.transfer_partners()["chase"] if e["program"] == "united")
+
+
+@pytest.fixture
+def api_key(getaway_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(seats.API_KEY_ENV, "pro_test")
+
+
+@pytest.mark.parametrize(
+    ("cabins", "expected"),
+    [
+        pytest.param({"W": {"mileage": "40000", "seats": 4}}, [], id="below-preferred-cabin"),
+        pytest.param(
+            {"J": {"available": False, "mileage": "60000", "seats": 4}}, [], id="unavailable"
+        ),
+        pytest.param({"J": {"mileage": "60000", "seats": 1}}, [], id="known-short-for-party"),
+        pytest.param({"J": {"mileage": "60000", "seats": 0}}, ["J"], id="unknown-seats-stay"),
+        pytest.param(
+            {"J": {"mileage": "60000", "seats": 4, "airlines": "XX"}}, [], id="hard-avoided-only"
+        ),
+        pytest.param(
+            {"J": {"mileage": "60000", "seats": 4, "airlines": "XX, LX"}},
+            ["J"],
+            id="hard-avoided-codeshare-stays",
+        ),
+        pytest.param(
+            {"J": {"mileage": "60000", "seats": 4}, "F": {"mileage": "90000", "seats": 2}},
+            ["J", "F"],
+            id="first-competes-above-business",
+        ),
+    ],
+)
+def test_candidates_filter_cabin_seats_and_hard_avoids(cabins: dict, expected: list[str]) -> None:
+    row = api_row("r1", "SFO", "ZRH", D1, "united", cabins)
+    picked = options._candidates([row], "J", party=2, hard_avoid={"XX"})
+    assert [cand["cabin"] for cand in picked] == expected
+
+
+def test_diversified_leads_with_each_programs_best_before_second_dates() -> None:
+    ordered = options._diversified(options._candidates(ROWS, "J", party=1, hard_avoid=set()))
+    assert [cand["id"] for cand in ordered] == ["ua1", "ac1", "lh1", "ua2"]
+
+
+@respx.mock
+def test_options_expand_top_picks_and_rank_nonstop_first(
+    api_key: None, frozen_clock: Callable
+) -> None:
+    respx.get(SEARCH_URL).mock(return_value=search_page(ROWS))
+    mock_trip("ua1", trip_payload(60000, NONSTOP))
+    mock_trip("ac1", trip_payload(70000, NONSTOP, remaining=2))
+    mock_trip("lh1", trip_payload(55000, LH_SEGMENTS, remaining=0))
+    untouched = mock_trip("ua2", trip_payload(60000, NONSTOP))
+    doc = options.options(
+        ["SFO"], ["ZRH", "GVA"], D1, D2, "business", top=3, pad=1, now=frozen_clock
+    )
+    assert [opt["id"] for opt in doc["options"]] == ["ua1", "ac1", "lh1"]
+    assert [opt["rank"] for opt in doc["options"]] == [1, 2, 3]
+    assert untouched.called is False
+    assert doc["expansion"] == {
+        "attempted": 3,
+        "no_itinerary": 0,
+        "insufficient_seats": 0,
+        "quota_stopped": False,
+    }
+    gate = chase_united()
+    assert doc["options"][0] == {
+        "id": "ua1",
+        "program": "united",
+        "cabin": "J",
+        "date": D1,
+        "in_window": True,
+        "origin": "SFO",
+        "dest": "ZRH",
+        "miles_per_person": 60000,
+        "taxes_per_person": {"amount_minor": 5610, "currency": "USD"},
+        "connections": 0,
+        "departs_local": f"{D1}T15:40:00",
+        "arrives_local": f"{D2}T11:10:00",
+        "total_duration_minutes": 690,
+        "layovers_minutes": [],
+        "segments": [
+            {
+                "origin": "SFO",
+                "dest": "ZRH",
+                "departs_local": f"{D1}T15:40:00",
+                "arrives_local": f"{D2}T11:10:00",
+                "flight_number": "UA934",
+                "carrier": "UA",
+                "aircraft": "Boeing 787-9",
+                "aircraft_code": "789",
+                "duration_minutes": 690,
+                "cabin": "J",
+            }
+        ],
+        "seats": {"state": "sufficient", "count": 4},
+        "booking_links": BOOKING_LINKS,
+        "fetched_at": frozen_clock().isoformat(),
+        "availability_updated_at": "2026-07-12T00:00:00Z",
+        "rank": 1,
+        "funding": {
+            "program": "united",
+            "miles_needed": 60000,
+            "bank_transferable": True,
+            "transfer_paths": [
+                {
+                    "bank": "chase",
+                    "currency": "Ultimate Rewards",
+                    "ratio": "1:1",
+                    "points_required": 60000,
+                    "card_access": {
+                        "required": gate["card_gate"]["products"],
+                        "held": [],
+                        "status": "unknown",
+                    },
+                    "note": gate["note"],
+                }
+            ],
+            "balances": "unknown",
+        },
+    }
+    lh1 = doc["options"][2]
+    assert (lh1["connections"], lh1["layovers_minutes"]) == (1, [105])
+    assert lh1["seats"] == {"state": "unknown", "count": 0}
+
+
+@respx.mock
+def test_options_backfill_past_no_itinerary_and_short_seats(
+    api_key: None, frozen_clock: Callable
+) -> None:
+    respx.get(SEARCH_URL).mock(return_value=search_page(ROWS))
+    mock_trip("ua1", {"data": None, "booking_links": []})
+    mock_trip("ac1", trip_payload(70000, NONSTOP, remaining=1))
+    mock_trip("lh1", trip_payload(55000, LH_SEGMENTS, remaining=0))
+    mock_trip("ua2", trip_payload(60000, NONSTOP))
+    doc = options.options(
+        ["SFO"], ["ZRH", "GVA"], D1, D2, "business", party=2, top=2, pad=1, now=frozen_clock
+    )
+    assert [opt["id"] for opt in doc["options"]] == ["ua2", "lh1"]
+    assert doc["expansion"] == {
+        "attempted": 4,
+        "no_itinerary": 1,
+        "insufficient_seats": 1,
+        "quota_stopped": False,
+    }
+    assert doc["options"][0]["funding"]["miles_needed"] == 120000
+
+
+@respx.mock
+def test_options_calendar_covers_padded_window_with_nonstop_alternative(
+    api_key: None, frozen_clock: Callable
+) -> None:
+    rows = [
+        api_row(
+            "g7", "SFO", "GVA", "2026-09-07", "united", {"J": {"mileage": "50000", "seats": 1}}
+        ),
+        api_row(
+            "z7",
+            "SFO",
+            "ZRH",
+            "2026-09-07",
+            "united",
+            {"J": {"mileage": "62500", "seats": 3, "direct": True}},
+        ),
+        api_row(
+            "z5",
+            "SFO",
+            "ZRH",
+            D2,
+            "aeroplan",
+            {
+                "Y": {"mileage": "30000", "seats": 9, "direct": True},
+                "J": {"mileage": "70000", "seats": 2, "direct": True},
+            },
+        ),
+        api_row(
+            "f4",
+            "SFO",
+            "ZRH",
+            D1,
+            "united",
+            {"F": {"mileage": "120000", "seats": 1, "direct": True}},
+        ),
+    ]
+    search = respx.get(SEARCH_URL).mock(return_value=search_page(rows))
+    respx.get(url__regex=rf"{TRIPS_URL}/.*").mock(
+        return_value=httpx.Response(200, json=trip_payload(60000, NONSTOP))
+    )
+    doc = options.options(["SFO"], ["ZRH", "GVA"], D2, D2, "business", pad=2, now=frozen_clock)
+    params = search.calls[0].request.url.params
+    assert (params["start_date"], params["end_date"]) == ("2026-09-03", "2026-09-07")
+    assert params["destination_airport"] == "ZRH,GVA"
+    assert doc["calendar"] == [
+        {"date": "2026-09-03", "in_window": False, "programs": {}},
+        {"date": "2026-09-04", "in_window": False, "programs": {}},
+        {
+            "date": D2,
+            "in_window": True,
+            "programs": {
+                "aeroplan": {"miles": 70000, "direct": True, "seats": 2, "route": "SFO-ZRH"}
+            },
+        },
+        {"date": "2026-09-06", "in_window": False, "programs": {}},
+        {
+            "date": "2026-09-07",
+            "in_window": False,
+            "programs": {
+                "united": {
+                    "miles": 50000,
+                    "direct": False,
+                    "seats": 1,
+                    "route": "SFO-GVA",
+                    "nonstop": {"miles": 62500, "seats": 3, "route": "SFO-ZRH"},
+                }
+            },
+        },
+    ]
+    assert [(opt["id"], opt["in_window"]) for opt in doc["options"]][:1] == [("z5", True)]
+
+
+@respx.mock
+def test_options_funding_reads_afford_position_when_balances_on_file(
+    api_key: None, frozen_clock: Callable
+) -> None:
+    write_prefs(
+        {
+            "balances": {"programs": {"united": 20000}, "transferable": {"chase": 50000}},
+            "cards": [{"issuer": "chase", "product": "sapphire-preferred"}],
+            "avoid_airlines": [],
+        }
+    )
+    respx.get(SEARCH_URL).mock(return_value=search_page(ROWS[:1]))
+    mock_trip("ua1", trip_payload(60000, NONSTOP))
+    doc = options.options(["SFO"], ["ZRH"], D1, D1, "business", party=2, now=frozen_clock)
+    gate = chase_united()
+    assert doc["options"][0]["funding"] == {
+        "program": "united",
+        "miles_needed": 120000,
+        "bank_transferable": True,
+        "transfer_paths": [
+            {
+                "bank": "chase",
+                "currency": "Ultimate Rewards",
+                "ratio": "1:1",
+                "points_required": 100000,
+                "card_access": {
+                    "required": gate["card_gate"]["products"],
+                    "held": ["sapphire-preferred"],
+                    "status": "on_file",
+                },
+                "note": gate["note"],
+                "bank_balance": 50000,
+                "covers": False,
+            }
+        ],
+        "balances": "on_file",
+        "balance": 20000,
+        "covered": False,
+        "shortfall": 100000,
+    }
+
+
+@respx.mock
+def test_options_names_a_program_with_no_transfer_path(
+    api_key: None, frozen_clock: Callable
+) -> None:
+    respx.get(SEARCH_URL).mock(return_value=search_page(ROWS[3:]))
+    mock_trip("lh1", trip_payload(55000, LH_SEGMENTS, remaining=0))
+    doc = options.options(["SFO"], ["GVA"], D1, D1, "business", now=frozen_clock)
+    assert doc["options"][0]["funding"] == {
+        "program": "lufthansa",
+        "miles_needed": 55000,
+        "bank_transferable": False,
+        "transfer_paths": [],
+        "balances": "unknown",
+    }
+
+
+@pytest.mark.parametrize(
+    ("pages", "state", "endpoint_state", "searched", "option_ids"),
+    [
+        pytest.param(
+            [search_page([])] * 3,
+            "searched_empty",
+            {"state": "searched_empty"},
+            [
+                {"start": "2026-09-03", "end": "2026-09-05"},
+                {"start": "2026-08-27", "end": "2026-09-12"},
+                {"start": "2026-08-20", "end": "2026-09-19"},
+            ],
+            [],
+            id="empty-widens-twice",
+        ),
+        pytest.param(
+            [search_page([row], has_more=True) for row in ROWS[:3]],
+            "partial",
+            {"state": "partial", "reason": "page_budget", "has_more": True},
+            [{"start": "2026-09-03", "end": "2026-09-05"}],
+            ["ac1", "ua1", "ua2"],
+            id="truncated-pages",
+        ),
+    ],
+)
+@respx.mock
+def test_options_report_honest_search_states(
+    pages: list[httpx.Response],
+    state: str,
+    endpoint_state: dict,
+    searched: list[dict],
+    option_ids: list[str],
+    api_key: None,
+    frozen_clock: Callable,
+) -> None:
+    search = respx.get(SEARCH_URL).mock(side_effect=pages)
+    respx.get(url__regex=rf"{TRIPS_URL}/.*").mock(
+        return_value=httpx.Response(200, json=trip_payload(60000, NONSTOP))
+    )
+    doc = options.options(["SFO"], ["ZRH"], D1, D1, "business", pad=1, now=frozen_clock)
+    assert search.call_count == 3
+    assert (doc["search_state"], doc["search_states"]) == (state, {"ZRH": endpoint_state})
+    assert doc["searched"] == searched
+    assert [opt["id"] for opt in doc["options"]] == option_ids
+    assert doc["quota_stopped"] is False
+
+
+@respx.mock
+def test_options_cli_stops_at_the_floor_before_searching(api_key: None) -> None:
+    store.connect(paths.cache_db()).record_quota("/search", 100)
+    search = respx.get(SEARCH_URL).mock(return_value=search_page(ROWS))
+    args = ["--origin", "SFO", "--dest", "ZRH", "--start", D1, "--end", D2, "--cabin", "business"]
+    result = CliRunner().invoke(options.options_cmd, [*args, "--quota-floor", "100"])
+    assert result.exit_code == EXIT_NEGATIVE
+    doc = json.loads(result.stdout)
+    assert search.called is False
+    assert doc["search_state"] == "not_run"
+    assert doc["search_states"] == {"ZRH": {"state": "not_run", "reason": "quota_budget"}}
+    assert (doc["options"], doc["calendar"], doc["searched"]) == ([], [], [])
+    assert (doc["quota_stopped"], doc["quota_remaining"]) == (True, 100)
+
+
+@respx.mock
+def test_options_cli_keeps_expanded_options_when_the_floor_stops_expansion(
+    api_key: None,
+) -> None:
+    respx.get(SEARCH_URL).mock(return_value=search_page(ROWS, remaining="101"))
+    mock_trip("ua1", trip_payload(60000, NONSTOP), remaining="100")
+    refused = mock_trip("ac1", trip_payload(70000, NONSTOP))
+    args = ["--origin", "SFO", "--dest", "ZRH,GVA", "--start", D1, "--end", D2]
+    result = CliRunner().invoke(
+        options.options_cmd, [*args, "--cabin", "business", "--quota-floor", "100"]
+    )
+    assert result.exit_code == EXIT_NEGATIVE
+    doc = json.loads(result.stdout)
+    assert [opt["id"] for opt in doc["options"]] == ["ua1"]
+    assert refused.called is False
+    assert doc["expansion"] == {
+        "attempted": 1,
+        "no_itinerary": 0,
+        "insufficient_seats": 0,
+        "quota_stopped": True,
+    }
+    assert (doc["search_state"], doc["quota_stopped"], doc["quota_remaining"]) == (
+        "complete",
+        True,
+        100,
+    )
+
+
+@respx.mock
+def test_options_cli_ingests_rows_under_the_trip_label(api_key: None) -> None:
+    respx.get(SEARCH_URL).mock(return_value=search_page(ROWS))
+    respx.get(url__regex=rf"{TRIPS_URL}/.*").mock(
+        return_value=httpx.Response(200, json=trip_payload(60000, NONSTOP))
+    )
+    args = ["--origin", "SFO", "--dest", "ZRH,GVA", "--start", D1, "--end", D2]
+    result = CliRunner().invoke(
+        options.options_cmd,
+        [*args, "--cabin", "business", "--trip", "geneva", "--label", "outbound"],
+    )
+    assert result.exit_code == EXIT_OK
+    visible = store.connect(paths.cache_db()).query_availability(
+        trip_slug="geneva", labels=["outbound"]
+    )
+    assert {row["id"] for row in visible} == {"ua1", "ua2", "ac1", "lh1"}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param(["--start", D2, "--end", D1], id="start-after-end"),
+        pytest.param(["--start", D1, "--end", D2, "--trip", "geneva"], id="trip-without-label"),
+        pytest.param(["--start", D1, "--end", D2, "--label", "outbound"], id="label-without-trip"),
+    ],
+)
+@respx.mock
+def test_options_cli_rejects_usage_before_any_request(extra: list[str], api_key: None) -> None:
+    search = respx.get(SEARCH_URL).mock(return_value=search_page(ROWS))
+    args = ["--origin", "SFO", "--dest", "ZRH", "--cabin", "business", *extra]
+    result = CliRunner().invoke(options.options_cmd, args)
+    assert result.exit_code == EXIT_USAGE
+    assert search.called is False

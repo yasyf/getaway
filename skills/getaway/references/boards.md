@@ -1,7 +1,7 @@
 # Board shapes
 
-The four boards a trip moves through, each a phase of one live cc-present
-artifact. [planning.md](planning.md), "The board flow", owns the spine and the
+The four boards a deep-path trip moves through, each a phase of one live
+cc-present artifact. A fast-path answer never opens a board. [planning.md](planning.md), "The board flow", owns the spine and the
 event protocol; this file owns the shapes — the envelope, the blocks, and the
 JSON that validates. Built-in block fields are the `cc-present:present` skill's
 `reference/blocks.md`; the `getaway.*` pack fields are
@@ -58,7 +58,9 @@ one-card deck.
 
 ## Board 1 — intake
 
-Replaces the opening `AskUserQuestion`. Every block is a built-in; the intake
+The deep path's opening, in place of its `AskUserQuestion`. It never precedes a
+fast-path answer: an ask with concrete endpoints gets options in chat first
+([SKILL.md](../SKILL.md), "Answer first"). Every block is a built-in; the intake
 board carries no pack blocks. `presentation` is `board`, stats are balance chips
 plus the quota, and the submit starts the search.
 
