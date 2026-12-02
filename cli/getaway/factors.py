@@ -529,7 +529,7 @@ def rank(slug: str, now: Callable[[], dt.datetime] = utcnow) -> list[dict]:
                 )
                 continue
         if departure_days is not None:
-            departs_local = journey["legs"][0]["detail"]["segments"][0]["departs_local"]
+            _, _, departs_local, _ = fit._leg_clocks(journey["legs"][0])
             departure_day = fit._weekday(departs_local)
             if departure_day not in departure_days:
                 dropped.append(

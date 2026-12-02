@@ -17,13 +17,15 @@ spends quota through :class:`SeatsClient`).
 Continuity refines with :func:`_structural_ok` on the expanded legs: a same-airport boundary
 compares full local timestamps with the preference min-connection floor; a stay-marked boundary
 bounds the gap to the declared nights; a cross-airport boundary subtracts clocks only after IANA
-timezone conversion, with the preference airport-transfer floor. Each surviving chain draws
-fit facts and mandatory preference misses from :func:`fit.journey_fit`, then per-program cost
-vectors and journey-level seat sufficiency. A journey with a *known* insufficient leg gates out;
-``unknown`` stays visible with a verification warning. Round-trip outbounds with no bookable return
-surface as a separate lead class, never as degenerate journeys; a three-or-more-leg plan whose full
-chain never composes surfaces its longest composable prefix (up to a stay point) as a partial-chain
-lead in ``expand.json``'s ``leads`` section, each remaining leg carrying its honest search state.
+timezone conversion, with the preference airport-transfer floor; a chain whose boundary sits at a
+code the airport table cannot place (a rail&fly station) is gated with that reason. Each surviving
+chain draws fit facts and mandatory preference misses from :func:`fit.journey_fit`, then per-program
+cost vectors and journey-level seat sufficiency. A journey with a *known* insufficient leg gates
+out; ``unknown`` stays visible with a verification warning. Round-trip outbounds with no bookable
+return surface as a separate lead class, never as degenerate journeys; a three-or-more-leg plan
+whose full chain never composes surfaces its longest composable prefix (up to a stay point) as a
+partial-chain lead in ``expand.json``'s ``leads`` section, each remaining leg carrying its honest
+search state.
 
 Pairing happens here, before ranking. Composition is deterministic CLI code — no agent prompts.
 """
@@ -464,8 +466,9 @@ def _pool_boundary_date_infeasible(
     award-next boundary is fed the next-local-midnight supremum over its in-date departures,
     preserving the pre-beam superset; a stay boundary continues to use its calendar date. An
     award-prior boundary defers (a shortlist candidate has no arrival clock until expanded), as
-    does a same-airport boundary (a timestamp floor, not a date comparison) — both fall to
-    :func:`_structural_ok` on the expanded clocks.
+    does a same-airport boundary (a timestamp floor, not a date comparison), as does a boundary at a
+    code the airport table cannot place (no timezone, nothing provable) — all fall to
+    :func:`_structural_ok` on the expanded clocks, where an unplaceable code gates with its reason.
     """
     if prior["kind"] != "cash":
         return False
@@ -481,9 +484,13 @@ def _pool_boundary_date_infeasible(
         return not _stay_nights_ok(prior_arr, stay_dep, stay)
     if nxt["origin"] == prior["dest"]:
         return False
-    return not _cross_airport_ok(
-        prior["dest"], nxt["origin"], prior_arr, nxt_dep, min_transfer=min_transfer
-    )
+    try:
+        transfer_ok = _cross_airport_ok(
+            prior["dest"], nxt["origin"], prior_arr, nxt_dep, min_transfer=min_transfer
+        )
+    except airports.UnknownAirportError:
+        return False
+    return not transfer_ok
 
 
 def _chain_date_feasible(chain: list[dict], variant_legs: list[dict], min_transfer: int) -> bool:
@@ -616,12 +623,18 @@ def _compose_chains(
                 manual_rejected.append({"chain": ref, "reason": fail_reason})
             continue
         stats["chains_expanded"] += 1
-        if not _chain_continuous(
-            legs_typed,
-            variant_legs,
-            min_connection=min_connection,
-            min_transfer=min_transfer,
-        ):
+        jid = _journey_id(legs_typed)
+        try:
+            continuous = _chain_continuous(
+                legs_typed,
+                variant_legs,
+                min_connection=min_connection,
+                min_transfer=min_transfer,
+            )
+        except airports.UnknownAirportError as err:
+            gated.append({"journey_id": jid, "reason": str(err)})
+            continue
+        if not continuous:
             stats["dropped_continuity"] += 1
             if manual_rejected is not None:
                 ref = _manual_chain_ref(variant_legs, chain)
@@ -633,7 +646,6 @@ def _compose_chains(
                 )
                 manual_rejected.append({"chain": ref, "reason": reason})
             continue
-        jid = _journey_id(legs_typed)
         avoided = next(
             (code for code in _transit_points(legs_typed, variant_legs) if code in avoid_transit),
             None,
@@ -833,6 +845,7 @@ def _partial_leads(
     shortlists: dict,
     expander: _Expander,
     leg_states: dict,
+    gated: list[dict],
     min_connection: int,
     min_transfer: int,
     now: Callable[[], dt.datetime],
@@ -840,7 +853,8 @@ def _partial_leads(
     """The longest composable prefix reaching a stay point, surfaced as leads with each remaining
     leg's honest state — the ≥3-leg generalization of :func:`_unpaired_leads`. Runs only when no
     full chain composed. Returns ``(leads, quota_stopped)``; a quota floor crossed while expanding a
-    prefix stops exactly like the main path (breaking candidate marked ``not_run/quota_floor``)."""
+    prefix stops exactly like the main path (breaking candidate marked ``not_run/quota_floor``). A
+    prefix touching a code the airport table cannot place joins ``gated`` with its reason."""
     now_dt = now()
     for k in range(len(legs) - 1, 0, -1):
         if not _reaches_stay(legs, k):
@@ -869,17 +883,24 @@ def _partial_leads(
                 detail, fetched_at = expanded
                 leg_states.setdefault(key, {"state": "expanded"})
                 legs_typed.append(_leg(role, row, detail, fetched_at))
-            if failed or not _chain_continuous(
-                legs_typed,
-                legs[:k],
-                min_connection=min_connection,
-                min_transfer=min_transfer,
-            ):
+            if failed:
                 continue
             jid = _journey_id(legs_typed)
             if jid in seen:
                 continue
             seen.add(jid)
+            try:
+                continuous = _chain_continuous(
+                    legs_typed,
+                    legs[:k],
+                    min_connection=min_connection,
+                    min_transfer=min_transfer,
+                )
+            except airports.UnknownAirportError as err:
+                gated.append({"journey_id": jid, "reason": str(err)})
+                continue
+            if not continuous:
+                continue
             _, reached, _, _ = _leg_bounds(legs_typed[-1])
             leads.append(
                 {
@@ -1137,6 +1158,7 @@ def run(
             shortlists,
             expander,
             leg_states,
+            gated,
             min_connection=min_connection,
             min_transfer=min_transfer,
             now=now,

@@ -35,6 +35,7 @@ from getaway.store import (
 BASE_URL = "https://seats.aero/partnerapi"
 AUTH_HEADER = "Partner-Authorization"
 API_KEY_ENV = "SEATS_AERO_API_KEY"
+PREFS_KEY = "op_ref"
 RATE_LIMIT_HEADER = "X-RateLimit-Remaining"
 DEFAULT_TAKE = 500
 # Bound each request well under the 5-min quota-reservation TTL; a hung socket must
@@ -167,7 +168,7 @@ def _normalize_trip(availability_id: str, payload: Row, cabin: str) -> Row:
 
 
 def resolve_api_key() -> str:
-    return keys.resolve(API_KEY_ENV, "op_ref", "seats.aero")
+    return keys.resolve(API_KEY_ENV, PREFS_KEY, "seats.aero")
 
 
 class SeatsClient:
@@ -292,6 +293,7 @@ class SeatsClient:
             response.raise_for_status()
         except httpx.HTTPStatusError as err:
             if response.status_code in (401, 403):
+                keys.forget(API_KEY_ENV, PREFS_KEY)
                 raise AuthError("seats.aero rejected the API credential") from err
             raise
         return response.json()

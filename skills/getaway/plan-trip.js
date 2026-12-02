@@ -500,9 +500,12 @@ const dispatchNode = (node, title, prefix) => {
 const exitedWith = (result, code) => result !== null && typeof result === 'object' && result.exit_code === code;
 const stderrTail = (result) => (result !== null && typeof result === 'object' && typeof result.stderr_tail === 'string' ? result.stderr_tail : null);
 
-// Exit 1 on a quota-costed node is a quota stop, distinct from data failure: a partial artifact
-// exists and the node is deliberately unstamped for a cache-first resume. Never retried.
-const isQuotaStop = (node, result) => node.quota_cost > 0 && exitedWith(result, 1);
+const QUOTA_FLOOR_STDERR = /^seats\.aero quota (?:floor|unknown)\b/m;
+const isQuotaStop = (node, result) => {
+  if (!(node.quota_cost > 0 && exitedWith(result, 1))) return false;
+  const tail = stderrTail(result);
+  return tail !== null && QUOTA_FLOOR_STDERR.test(tail);
+};
 
 for (let li = 0; li < levels.length; li++) {
   const toRun = [];

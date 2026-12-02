@@ -397,6 +397,7 @@ def onward_minima(
             (gateway, dest, date)
             for gateway, dates in gateway_dates.items()
             for dest in onward_dests
+            if dest != gateway
             for date in dates
         }
     )

@@ -327,7 +327,13 @@ def leg(
         "airlines": airlines,
         "detail": {
             "segments": [
-                {"cabin": segment_cabin, "departs_local": departs_local}
+                {
+                    "origin": "SFO",
+                    "dest": "NRT",
+                    "cabin": segment_cabin,
+                    "departs_local": departs_local,
+                    "arrives_local": departs_local,
+                }
                 for segment_cabin in segment_cabins
             ]
         },
@@ -762,6 +768,58 @@ def test_cabin_constraint_checks_every_award_segment(
                 "constraints": {"cabin": {"value": "business", "confirmed": True}},
             }
         },
+    )
+    assert order(do_rank(biz_trip, [candidate])) == expected_order
+    assert rank_doc(biz_trip)["dropped"] == expected_dropped
+
+
+@pytest.mark.parametrize(
+    ("departs_local", "expected_order", "expected_dropped"),
+    [
+        pytest.param("2026-09-07T07:00", ["CASH-FIRST"], [], id="monday-kept"),
+        pytest.param(
+            "2026-09-08T07:00",
+            [],
+            [
+                {
+                    "journey_id": "CASH-FIRST",
+                    "reason": "outbound departs Tue outside confirmed departure days ['Mon']",
+                }
+            ],
+            id="tuesday-dropped",
+        ),
+    ],
+)
+def test_departure_days_constraint_reads_a_cash_first_legs_own_clock(
+    biz_trip: str,
+    departs_local: str,
+    expected_order: list[str],
+    expected_dropped: list[dict],
+) -> None:
+    trips.set_patch(
+        biz_trip,
+        {
+            "plan": {
+                **PLAN,
+                "constraints": {"departure_days": {"days": ["Mon"], "confirmed": True}},
+            }
+        },
+    )
+    positioning = {
+        "role": "positioning",
+        "id": "cash:LAX:SFO:2026-09-07:economy",
+        "cabin": "economy",
+        "source": None,
+        "mode": "cash",
+        "origin": "LAX",
+        "dest": "SFO",
+        "cash": {"departs_local": departs_local, "arrives_local": departs_local},
+    }
+    candidate = journey(
+        "CASH-FIRST",
+        {"united": 95000},
+        cash=_cash(9000),
+        award_legs=[positioning, leg("outbound", "united", departs_local="2026-09-09T09:00")],
     )
     assert order(do_rank(biz_trip, [candidate])) == expected_order
     assert rank_doc(biz_trip)["dropped"] == expected_dropped

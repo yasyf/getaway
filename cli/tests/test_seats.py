@@ -12,6 +12,7 @@ import httpx
 import pytest
 import respx
 from _api import api_row
+from _keychain import FakeKeychain
 from click.testing import CliRunner
 
 from getaway import keys, paths, prefs, seats, store
@@ -422,11 +423,22 @@ def test_non_2xx_raises(client: SeatsClient) -> None:
 
 @pytest.mark.parametrize("status", [401, 403])
 @respx.mock
-def test_auth_status_raises_auth_error_without_key(client: SeatsClient, status: int) -> None:
+def test_auth_status_evicts_the_cached_key_without_echoing_it(
+    getaway_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keychain: FakeKeychain,
+    client: SeatsClient,
+    status: int,
+) -> None:
+    monkeypatch.delenv(seats.API_KEY_ENV, raising=False)
+    _write_prefs_op_ref("op://Vault/seats/credential")
+    keychain.items[(f"getaway {seats.API_KEY_ENV}", "op://Vault/seats/credential")] = "test-key"
     respx.get(ROUTES_URL).mock(return_value=httpx.Response(status, json={"error": "denied"}))
     with pytest.raises(AuthError) as excinfo:
         client.routes("aeroplan")
+    assert str(excinfo.value) == "seats.aero rejected the API credential"
     assert "test-key" not in str(excinfo.value)
+    assert keychain.items == {}
 
 
 def _write_prefs_op_ref(op_ref: str) -> None:
@@ -470,7 +482,9 @@ def test_onboarded_without_op_ref_and_no_env_raises_auth_error(
         seats.resolve_api_key()
 
 
-def test_op_ref_resolves_via_op_read(getaway_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_op_ref_resolves_via_op_read(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
+) -> None:
     monkeypatch.delenv(seats.API_KEY_ENV, raising=False)
     _write_prefs_op_ref("op://Vault/seats/credential")
     captured: dict[str, list[str]] = {}
@@ -479,7 +493,7 @@ def test_op_ref_resolves_via_op_read(getaway_home: Path, monkeypatch: pytest.Mon
         captured["argv"] = argv
         return types.SimpleNamespace(returncode=0, stdout="pro_resolved_secret\n", stderr="")
 
-    monkeypatch.setattr(keys.subprocess, "run", _fake_run)
+    keychain.op = _fake_run
     assert seats.resolve_api_key() == "pro_resolved_secret"
     assert captured["argv"] == ["op", "read", "op://Vault/seats/credential"]
 
@@ -506,7 +520,7 @@ def test_missing_credentials_raise_auth_error(
 
 
 def test_op_failure_does_not_leak_reference(
-    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
 ) -> None:
     monkeypatch.delenv(seats.API_KEY_ENV, raising=False)
     _write_prefs_op_ref("op://Vault/seats/credential")
@@ -516,7 +530,7 @@ def test_op_failure_does_not_leak_reference(
             returncode=1, stdout="", stderr="op://Vault/seats/credential not found"
         )
 
-    monkeypatch.setattr(keys.subprocess, "run", _fail)
+    keychain.op = _fail
     with pytest.raises(AuthError) as excinfo:
         seats.resolve_api_key()
     assert "op://Vault/seats/credential" not in str(excinfo.value)
@@ -524,7 +538,7 @@ def test_op_failure_does_not_leak_reference(
 
 @pytest.mark.parametrize("source", ["env", "op"])
 def test_malformed_key_rejected_without_leaking(
-    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, source: str
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain, source: str
 ) -> None:
     bad_key = "pro_valid\r\nX-Bad: yes"
     if source == "env":
@@ -532,10 +546,8 @@ def test_malformed_key_rejected_without_leaking(
     else:
         monkeypatch.delenv(seats.API_KEY_ENV, raising=False)
         _write_prefs_op_ref("op://Vault/seats/credential")
-        monkeypatch.setattr(
-            keys.subprocess,
-            "run",
-            lambda *_a, **_k: types.SimpleNamespace(returncode=0, stdout=bad_key + "\n", stderr=""),
+        keychain.op = lambda *_a, **_k: types.SimpleNamespace(
+            returncode=0, stdout=bad_key + "\n", stderr=""
         )
     with pytest.raises(AuthError) as excinfo:
         seats.resolve_api_key()

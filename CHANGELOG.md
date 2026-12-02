@@ -395,6 +395,26 @@ onboarding, and in-flight v1 trips are discarded, not migrated.
   validation, with no migration story.
 
 ### Fixed
+- A 1Password-backed API key prompts once, not on every CLI call. The
+  first `op read` caches the key in the macOS login Keychain (service
+  `getaway <ENV_VAR>`, account the `op://` ref, so a changed ref
+  misses), handed to `security` on stdin so it never lands in argv,
+  and later calls read it from there. A 401/403 from seats.aero or
+  AwardWallet, or a 401 from SerpApi, evicts the cached entry so the
+  next call goes back to 1Password. The env var still wins.
+- `getaway expand run` no longer crashes on a station the airport
+  table cannot place, such as Lufthansa's rail&fly `AGY`: the chain
+  touching it lands in `gated` with the reason, and the rest of the
+  trip still composes.
+- The cash bridge no longer emits same-airport pairs (`AMS→AMS`),
+  which Google Flights rejects; on the Geneva trip that was 47 of 704
+  requests.
+- The trip walker reports a crashed `expand run` or `sweep run` as
+  `failed` with its stderr tail. Only the CLI's own `seats.aero quota
+  floor`/`unknown` stderr line on exit 1 counts as `not_run`/
+  `quota_floor`; a traceback also exits 1 and used to pass for one.
+- A confirmed `departure_days` constraint reads a cash first leg's own
+  departure clock instead of crashing on its missing award `detail`.
 - Cash legs price in the cabin the planner decides for them, not
   economy alone. The bridge hardcoded economy, so an 11-hour `either`
   leg on a business trip never put a cash business fare against the

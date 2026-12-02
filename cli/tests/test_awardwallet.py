@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from _keychain import FakeKeychain
 from click.testing import CliRunner
 
 from getaway import awardwallet, keys, paths, prefs, registry
@@ -94,7 +95,7 @@ def test_missing_credentials_raise_auth_error(
 
 
 def test_awardwallet_op_ref_resolves_via_op_read(
-    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
 ) -> None:
     monkeypatch.delenv(awardwallet.API_KEY_ENV, raising=False)
     _write_prefs_awardwallet_op_ref("op://Vault/awardwallet/credential")
@@ -104,7 +105,7 @@ def test_awardwallet_op_ref_resolves_via_op_read(
         captured["argv"] = argv
         return types.SimpleNamespace(returncode=0, stdout="aw_resolved_secret\n", stderr="")
 
-    monkeypatch.setattr(keys.subprocess, "run", _fake_run)
+    keychain.op = _fake_run
     assert awardwallet.resolve_api_key() == "aw_resolved_secret"
     assert captured["argv"] == ["op", "read", "op://Vault/awardwallet/credential"]
 
@@ -144,11 +145,20 @@ def test_requests_carry_auth_header_and_exact_base_url() -> None:
 
 @pytest.mark.parametrize("status", [401, 403])
 @respx.mock
-def test_auth_status_raises_auth_error_without_key(status: int) -> None:
+def test_auth_status_evicts_the_cached_key_without_echoing_it(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain, status: int
+) -> None:
+    monkeypatch.delenv(awardwallet.API_KEY_ENV, raising=False)
+    _write_prefs_awardwallet_op_ref("op://Vault/awardwallet/credential")
+    keychain.items[(f"getaway {awardwallet.API_KEY_ENV}", "op://Vault/awardwallet/credential")] = (
+        "test-key"
+    )
     respx.get(USERS_URL).mock(return_value=httpx.Response(status, json={"error": "denied"}))
     with pytest.raises(AuthError) as excinfo:
         AwardWalletClient(api_key="test-key").users()
+    assert str(excinfo.value) == "awardwallet rejected the API credential"
     assert "test-key" not in str(excinfo.value)
+    assert keychain.items == {}
 
 
 @respx.mock
@@ -167,9 +177,7 @@ def test_malformed_userid_rejected_before_second_request() -> None:
         return_value=httpx.Response(
             200,
             json={
-                "connectedUsers": [
-                    {"userId": "../providers/list?probe=1", "fullName": "Evil User"}
-                ]
+                "connectedUsers": [{"userId": "../providers/list?probe=1", "fullName": "Evil User"}]
             },
         )
     )
@@ -373,9 +381,7 @@ def test_pull_command_without_credentials_exits_auth(
 
 
 @respx.mock
-def test_providers_command_passthrough(
-    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_providers_command_passthrough(getaway_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(awardwallet.API_KEY_ENV, "aw_test")
     providers = [
         {"code": "aeroplan", "displayName": "Air Canada Aeroplan", "kind": "Airlines"},

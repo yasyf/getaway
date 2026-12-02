@@ -998,6 +998,99 @@ def test_transfer_floor_pref_threads(home: Path) -> None:
     assert _run(slug)["journeys"] == []
 
 
+FRA_ROUND_TRIP = {
+    "legs": [
+        {"id": "outbound", "origins": ["SFO"], "buckets": [{"name": "de", "dests": ["FRA"]}]},
+        {"id": "return", "dests": "$origins"},
+    ]
+}
+RAIL_UNPLACEABLE = "AGY is not in the airport table, so a connection there cannot be timed"
+
+
+def rail(origin: str, dest: str, dep: str, arr: str) -> dict:
+    return {**seg(origin, dest, dep, arr, minutes=60, carrier="LH"), "aircraft": "TRS"}
+
+
+def _seed_fra_itineraries() -> None:
+    seed("OB-FLY", detail("OB-FLY", [seg("SFO", "FRA", "2026-09-05T10:00", "2026-09-06T06:00")]))
+    seed(
+        "OB-RAIL",
+        detail(
+            "OB-RAIL",
+            [
+                seg("SFO", "FRA", "2026-09-05T10:00", "2026-09-06T06:00"),
+                rail("FRA", "AGY", "2026-09-06T08:00", "2026-09-06T09:00"),
+            ],
+        ),
+    )
+    seed("RET-FLY", detail("RET-FLY", [seg("FRA", "SFO", "2026-09-12T12:00", "2026-09-12T14:00")]))
+    seed(
+        "RET-RAIL",
+        detail(
+            "RET-RAIL",
+            [
+                rail("AGY", "FRA", "2026-09-12T08:00", "2026-09-12T09:00"),
+                seg("FRA", "SFO", "2026-09-12T12:00", "2026-09-12T14:00"),
+            ],
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("ob_ids", "ret_ids", "gated_id", "unpaired"),
+    [
+        pytest.param(
+            ["OB-FLY", "OB-RAIL"],
+            ["RET-FLY"],
+            "outbound:OB-RAIL:J|return:RET-FLY:J",
+            [("OB-RAIL", "AGY", {"state": "not_run", "reason": "no_return_search"})],
+            id="outbound-ends-at-rail-station",
+        ),
+        pytest.param(
+            ["OB-FLY"],
+            ["RET-FLY", "RET-RAIL"],
+            "outbound:OB-FLY:J|return:RET-RAIL:J",
+            [],
+            id="return-starts-at-rail-station",
+        ),
+    ],
+)
+def test_unplaceable_station_gates_its_chain_while_others_compose(
+    home: Path, ob_ids: list[str], ret_ids: list[str], gated_id: str, unpaired: list[tuple]
+) -> None:
+    slug = make_trip(FRA_ROUND_TRIP)
+    _seed_fra_itineraries()
+    write_shortlists(
+        slug,
+        [cand(cid, "SFO", "FRA", "2026-09-05") for cid in ob_ids],
+        [cand(cid, "FRA", "SFO", "2026-09-12") for cid in ret_ids],
+    )
+    result = journeys.run(slug, now=clock())
+    assert result == {"journeys": 1, "unpaired": len(unpaired), "gated": 1}
+    doc = json.loads(trips.artifact_read(slug, "expand.json"))
+    assert [journey["id"] for journey in doc["journeys"]] == ["outbound:OB-FLY:J|return:RET-FLY:J"]
+    assert doc["gated"] == [{"journey_id": gated_id, "reason": RAIL_UNPLACEABLE}]
+    assert [
+        (lead["outbound"]["id"], lead["outbound"]["dest"], lead["return_search_state"])
+        for lead in doc["unpaired_outbounds"]
+    ] == unpaired
+
+
+@pytest.mark.parametrize(
+    ("prior_dest", "nxt_origin"),
+    [
+        pytest.param("AGY", "FRA", id="cash-arrives-at-rail-station"),
+        pytest.param("FRA", "AGY", id="award-departs-rail-station"),
+    ],
+)
+def test_pool_boundary_at_unplaceable_station_defers_to_expansion(
+    prior_dest: str, nxt_origin: str
+) -> None:
+    prior = {"kind": "cash", "dest": prior_dest, "quote": {"arrives_local": "2026-09-08T20:00"}}
+    nxt = {"kind": "award", "origin": nxt_origin, "date": "2026-09-01"}
+    assert journeys._pool_boundary_date_infeasible(prior, nxt, {}, min_transfer=180) is False
+
+
 def test_cash_onward_return_same_day_before_arrival_rejected(home: Path) -> None:
     # The return departs the same day as, but before, the cash leg's real arrival clock —
     # structurally impossible, so no journey composes.
@@ -1296,9 +1389,7 @@ def test_prune_bound_is_supremum_at_seconds_precision() -> None:
     prior = {"kind": "cash", "dest": "EWR", "quote": {"arrives_local": "2026-09-08T20:59:30"}}
     nxt = {"kind": "award", "origin": "JFK", "date": "2026-09-08"}
     intent: dict = {}
-    assert not journeys._pool_boundary_date_infeasible(
-        prior, nxt, intent, min_transfer=180
-    )
+    assert not journeys._pool_boundary_date_infeasible(prior, nxt, intent, min_transfer=180)
 
     prior_leg = {
         "mode": "cash",

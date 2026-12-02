@@ -4,6 +4,7 @@ import types
 from pathlib import Path
 
 import pytest
+from _keychain import FakeKeychain
 
 from getaway import keys, paths, prefs
 from getaway.keys import AuthError
@@ -12,6 +13,7 @@ ENV_VAR = "EXAMPLE_API_KEY"
 PREFS_KEY = "example_op_ref"
 SERVICE = "example"
 OP_REF = "op://Vault/example/credential"
+KEYCHAIN_SERVICE = f"getaway {ENV_VAR}"
 
 
 def _resolve() -> str:
@@ -66,26 +68,201 @@ def test_non_op_ref_rejected_without_echoing(
     assert "Vault/example/credential" not in str(excinfo.value)
 
 
-def test_op_invoked_with_exact_argv(
-    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+def test_keychain_miss_reads_op_and_caches_the_key_off_argv(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
 ) -> None:
     monkeypatch.delenv(ENV_VAR, raising=False)
     _write_prefs_ref(OP_REF)
     captured: dict[str, object] = {}
 
-    def _fake_run(argv: list[str], **kwargs: object) -> object:
+    def _fake_op(argv: list[str], **kwargs: object) -> object:
         captured["argv"] = argv
         captured["kwargs"] = kwargs
         return types.SimpleNamespace(returncode=0, stdout="example_resolved_secret\n", stderr="")
 
-    monkeypatch.setattr(keys.subprocess, "run", _fake_run)
+    keychain.op = _fake_op
     assert _resolve() == "example_resolved_secret"
     assert captured["argv"] == ["op", "read", OP_REF]
     assert captured["kwargs"] == {"capture_output": True, "text": True, "errors": "replace"}
+    assert keychain.items == {(KEYCHAIN_SERVICE, OP_REF): "example_resolved_secret"}
+    assert keychain.calls == [
+        (["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", OP_REF, "-w"], None),
+        (
+            ["security", "-i"],
+            f'add-generic-password -U -s "{KEYCHAIN_SERVICE}" -a "{OP_REF}" '
+            f"-X {b'example_resolved_secret'.hex()}\n",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cached_ref", "expected_key", "expected_op_calls", "expected_items"),
+    [
+        pytest.param(
+            OP_REF,
+            "example_cached_secret",
+            [],
+            {(KEYCHAIN_SERVICE, OP_REF): "example_cached_secret"},
+            id="hit-skips-op",
+        ),
+        pytest.param(
+            "op://Vault/retired/credential",
+            "example_op_secret",
+            [["op", "read", OP_REF]],
+            {
+                (KEYCHAIN_SERVICE, "op://Vault/retired/credential"): "example_cached_secret",
+                (KEYCHAIN_SERVICE, OP_REF): "example_op_secret",
+            },
+            id="changed-ref-misses",
+        ),
+    ],
+)
+def test_keychain_cache_is_keyed_by_the_op_ref(
+    getaway_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keychain: FakeKeychain,
+    cached_ref: str,
+    expected_key: str,
+    expected_op_calls: list[list[str]],
+    expected_items: dict[tuple[str, str], str],
+) -> None:
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    _write_prefs_ref(OP_REF)
+    keychain.items[(KEYCHAIN_SERVICE, cached_ref)] = "example_cached_secret"
+    op_calls: list[list[str]] = []
+
+    def _fake_op(argv: list[str], **_kwargs: object) -> object:
+        op_calls.append(argv)
+        return types.SimpleNamespace(returncode=0, stdout="example_op_secret\n", stderr="")
+
+    keychain.op = _fake_op
+    assert _resolve() == expected_key
+    assert op_calls == expected_op_calls
+    assert keychain.items == expected_items
+
+
+def test_forget_evicts_so_the_next_resolve_rereads_op(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
+) -> None:
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    _write_prefs_ref(OP_REF)
+    keychain.items[(KEYCHAIN_SERVICE, OP_REF)] = "example_rejected_secret"
+    keys.forget(ENV_VAR, PREFS_KEY)
+    assert keychain.items == {}
+    keychain.op = lambda *_a, **_k: types.SimpleNamespace(
+        returncode=0, stdout="example_rotated_secret\n", stderr=""
+    )
+    assert _resolve() == "example_rotated_secret"
+    assert keychain.items == {(KEYCHAIN_SERVICE, OP_REF): "example_rotated_secret"}
+
+
+@pytest.mark.parametrize(
+    ("env_key", "ref", "expected_items"),
+    [
+        pytest.param(
+            "env-example-key",
+            OP_REF,
+            {(KEYCHAIN_SERVICE, OP_REF): "example_cached_secret"},
+            id="env-key-was-rejected",
+        ),
+        pytest.param(
+            None, None, {(KEYCHAIN_SERVICE, OP_REF): "example_cached_secret"}, id="no-ref"
+        ),
+        pytest.param(
+            None,
+            "op://Vault/other/credential",
+            {(KEYCHAIN_SERVICE, OP_REF): "example_cached_secret"},
+            id="other-ref-absent",
+        ),
+    ],
+)
+def test_forget_leaves_a_cache_the_rejected_key_did_not_come_from(
+    getaway_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keychain: FakeKeychain,
+    env_key: str | None,
+    ref: str | None,
+    expected_items: dict[tuple[str, str], str],
+) -> None:
+    if env_key is None:
+        monkeypatch.delenv(ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(ENV_VAR, env_key)
+    if ref is not None:
+        _write_prefs_ref(ref)
+    keychain.items[(KEYCHAIN_SERVICE, OP_REF)] = "example_cached_secret"
+    keys.forget(ENV_VAR, PREFS_KEY)
+    assert keychain.items == expected_items
+
+
+@pytest.mark.parametrize(
+    ("verb", "returncode", "expected_message"),
+    [
+        pytest.param(
+            "find-generic-password",
+            51,
+            "failed to read the cached API key from the macOS Keychain",
+            id="read",
+        ),
+        pytest.param(
+            "add-generic-password",
+            2,
+            "failed to cache the API key in the macOS Keychain",
+            id="store",
+        ),
+    ],
+)
+def test_keychain_failure_raises_without_leaking(
+    getaway_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keychain: FakeKeychain,
+    verb: str,
+    returncode: int,
+    expected_message: str,
+) -> None:
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    _write_prefs_ref(OP_REF)
+    keychain.failures[verb] = returncode
+    keychain.op = lambda *_a, **_k: types.SimpleNamespace(
+        returncode=0, stdout="example_resolved_secret\n", stderr=""
+    )
+    with pytest.raises(AuthError) as excinfo:
+        _resolve()
+    assert str(excinfo.value) == expected_message
+    rendered = _rendered(excinfo.value)
+    assert OP_REF not in rendered
+    assert "example_resolved_secret" not in rendered
+
+
+def test_cached_malformed_key_rejected_without_leaking(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
+) -> None:
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    _write_prefs_ref(OP_REF)
+    keychain.items[(KEYCHAIN_SERVICE, OP_REF)] = "example\x01secret"
+    with pytest.raises(AuthError) as excinfo:
+        _resolve()
+    assert "example\x01secret" not in _rendered(excinfo.value)
+
+
+def test_missing_security_binary_maps_to_auth_error(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    _write_prefs_ref(OP_REF)
+
+    def _missing(*_args: object, **_kwargs: object) -> object:
+        raise FileNotFoundError(2, "No such file or directory", "security")
+
+    monkeypatch.setattr(keys.subprocess, "run", _missing)
+    with pytest.raises(AuthError) as excinfo:
+        _resolve()
+    assert str(excinfo.value) == "macOS security CLI not found on PATH"
+    assert OP_REF not in _rendered(excinfo.value)
 
 
 def test_op_failure_does_not_leak_reference(
-    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
 ) -> None:
     monkeypatch.delenv(ENV_VAR, raising=False)
     _write_prefs_ref(OP_REF)
@@ -93,14 +270,15 @@ def test_op_failure_does_not_leak_reference(
     def _fail(*_args: object, **_kwargs: object) -> object:
         return types.SimpleNamespace(returncode=1, stdout="", stderr=f"{OP_REF} not found")
 
-    monkeypatch.setattr(keys.subprocess, "run", _fail)
+    keychain.op = _fail
     with pytest.raises(AuthError) as excinfo:
         _resolve()
     assert OP_REF not in _rendered(excinfo.value)
+    assert keychain.items == {}
 
 
 def test_missing_op_binary_maps_to_auth_error_without_leaking(
-    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
 ) -> None:
     monkeypatch.delenv(ENV_VAR, raising=False)
     _write_prefs_ref(OP_REF)
@@ -108,9 +286,10 @@ def test_missing_op_binary_maps_to_auth_error_without_leaking(
     def _missing(*_args: object, **_kwargs: object) -> object:
         raise FileNotFoundError(2, "No such file or directory", "op")
 
-    monkeypatch.setattr(keys.subprocess, "run", _missing)
+    keychain.op = _missing
     with pytest.raises(AuthError) as excinfo:
         _resolve()
+    assert str(excinfo.value) == "1Password CLI (op) not found on PATH"
     assert OP_REF not in str(excinfo.value)
     assert OP_REF not in _rendered(excinfo.value)
 
@@ -121,20 +300,19 @@ def test_missing_op_binary_maps_to_auth_error_without_leaking(
     ids=["undecodable-replacement", "control-byte"],
 )
 def test_malformed_op_output_rejected_without_leaking(
-    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, bad_key: str
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain, bad_key: str
 ) -> None:
     monkeypatch.delenv(ENV_VAR, raising=False)
     _write_prefs_ref(OP_REF)
-    monkeypatch.setattr(
-        keys.subprocess,
-        "run",
-        lambda *_a, **_k: types.SimpleNamespace(returncode=0, stdout=bad_key + "\n", stderr=""),
+    keychain.op = lambda *_a, **_k: types.SimpleNamespace(
+        returncode=0, stdout=bad_key + "\n", stderr=""
     )
     with pytest.raises(AuthError) as excinfo:
         _resolve()
     rendered = _rendered(excinfo.value)
     assert bad_key not in rendered
     assert OP_REF not in rendered
+    assert keychain.items == {}
 
 
 @pytest.mark.parametrize("key", ["example_valid_key-123", "!~"], ids=["typical", "ascii-bounds"])

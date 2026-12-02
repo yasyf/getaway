@@ -145,6 +145,7 @@ class AwardWalletClient:
             response.raise_for_status()
         except httpx.HTTPStatusError as err:
             if response.status_code in (401, 403):
+                keys.forget(API_KEY_ENV, PREFS_KEY)
                 raise AuthError("awardwallet rejected the API credential") from err
             raise
         return response.json()

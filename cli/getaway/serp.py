@@ -82,6 +82,7 @@ def search(
         response.raise_for_status()
     except httpx.HTTPStatusError as err:
         if err.response.status_code == 401:
+            keys.forget(API_KEY_ENV, PREFS_KEY)
             raise keys.AuthError("SerpApi rejected the API credential") from None
         raise SerpApiError(
             f"SerpApi request failed: HTTP {err.response.status_code} at {BASE_URL}"

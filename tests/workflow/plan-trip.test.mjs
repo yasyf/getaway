@@ -663,21 +663,78 @@ test('shape surprise: an unknown agent-shaped node kind stops the walk with opti
 
 // ── Quota-floor semantics ──────────────────────────────────────────────────
 
-test('quota floor: expand exiting 1 is not_run{quota_floor} — no retry, no fake warning, the walk continues', async () => {
-  const state = mkState();
-  const { result, labels, withPrefix } = await runWorkflow(
-    ARGS,
-    baseScript(oneWayGraph(), state, { expand: { exit_code: 1 } }),
-  );
+const EXPAND_FLOOR = "seats.aero quota floor 100 reached while expanding 'my-trip': wrote partial journeys, some legs not_run";
+const BOOTSTRAP_FLOOR = 'seats.aero quota unknown; a bootstrap call is in flight';
+const EXPAND_CRASH =
+  'Traceback (most recent call last):\n' +
+  '  File "/Users/yasyf/Code/getaway/cli/getaway/journeys.py", line 600, in _expand_leg\n' +
+  "KeyError: 'AGY'";
+const UNCAUGHT_FLOOR =
+  'Traceback (most recent call last):\n' +
+  '  File "/Users/yasyf/Code/getaway/cli/getaway/sweeps.py", line 501, in run\n' +
+  'getaway.store.QuotaFloorError: seats.aero quota floor 100 reached: 99 remaining, 0 in flight';
 
-  assert.deepStrictEqual(result.nodes.expand, { state: 'not_run', reason: 'quota_floor' });
-  assert.strictEqual(withPrefix('retry:').length, 0);
-  assert.ok(labels().includes('assess'));
-  assert.ok(labels().includes('rank'));
-  assert.ok(labels().includes('finalize'));
-  assert.strictEqual(result.status, 'complete');
-  assert.ok(!('warnings' in result));
-});
+for (const { id, node, first, retry, expected, retries } of [
+  {
+    id: 'expand printing the floor line is not_run{quota_floor}, never retried',
+    node: 'expand',
+    first: { exit_code: 1, stderr_tail: EXPAND_FLOOR },
+    expected: { state: 'not_run', reason: 'quota_floor' },
+    retries: 0,
+  },
+  {
+    id: 'a sweep refused at an unknown-quota bootstrap is not_run{quota_floor}',
+    node: 'sweep:outbound:asia-beach',
+    first: { exit_code: 1, stderr_tail: BOOTSTRAP_FLOOR },
+    expected: { state: 'not_run', reason: 'quota_floor' },
+    retries: 0,
+  },
+  {
+    id: 'expand dying with a traceback is failed with its stderr tail',
+    node: 'expand',
+    first: { exit_code: 1, stderr_tail: EXPAND_CRASH },
+    retry: { exit_code: 1, stderr_tail: EXPAND_CRASH },
+    expected: { state: 'failed', reason: 'node unstamped after one retry', stderr_tail: EXPAND_CRASH },
+    retries: 1,
+  },
+  {
+    id: 'an uncaught QuotaFloorError traceback is a crash, not a floor stop',
+    node: 'sweep:outbound:asia-beach',
+    first: { exit_code: 1, stderr_tail: UNCAUGHT_FLOOR },
+    retry: { exit_code: 1, stderr_tail: UNCAUGHT_FLOOR },
+    expected: { state: 'failed', reason: 'node unstamped after one retry', stderr_tail: UNCAUGHT_FLOOR },
+    retries: 1,
+  },
+  {
+    id: 'a bare exit 1 with no stderr is a failure, not a floor stop',
+    node: 'expand',
+    first: { exit_code: 1 },
+    retry: { exit_code: 1 },
+    expected: { state: 'failed', reason: 'node unstamped after one retry' },
+    retries: 1,
+  },
+  {
+    id: 'a zero-quota node printing the floor line is a failure',
+    node: 'rank',
+    first: { exit_code: 1, stderr_tail: EXPAND_FLOOR },
+    retry: { exit_code: 1, stderr_tail: EXPAND_FLOOR },
+    expected: { state: 'failed', reason: 'node unstamped after one retry', stderr_tail: EXPAND_FLOOR },
+    retries: 1,
+  },
+]) {
+  test(`quota floor: ${id}`, async () => {
+    const state = mkState();
+    const over = { [node]: first };
+    if (retry) over[`retry:${node}`] = retry;
+    const { result, labels, withPrefix } = await runWorkflow(ARGS, baseScript(oneWayGraph(), state, over));
+
+    assert.deepStrictEqual(result.nodes[node], expected);
+    assert.deepStrictEqual(withPrefix('retry:').map((c) => c.opts.label), retries ? [`retry:${node}`] : []);
+    for (const label of ['assess', 'rank', 'finalize']) assert.ok(labels().includes(label), `${label} should dispatch`);
+    assert.strictEqual(result.status, 'complete');
+    assert.ok(!('warnings' in result));
+  });
+}
 
 // ── State trust: garbage and null results ──────────────────────────────────
 

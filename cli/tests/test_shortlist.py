@@ -13,6 +13,7 @@ FROZEN = dt.datetime(2026, 7, 13, 12, 0, 0, tzinfo=dt.timezone.utc)
 SLUG = "2026-09-warm"
 DESTS = ["NRT", "HND", "BKK", "ICN", "SIN", "KIX", "OKA"]
 WINDOW = {"start": "2026-09-01", "end": "2026-09-30", "trip_length_days": 10}
+HOP_DAY = {"start": "2026-09-14", "end": "2026-09-14"}
 
 
 def clock() -> Callable[[], dt.datetime]:
@@ -817,6 +818,72 @@ def test_onward_either_after_either_carries_shortlist_and_union(base: str) -> No
         ("NRT", "OKA", "2026-09-14"),
         ("NRT", "OKA", "2026-09-15"),
     }
+
+
+@pytest.mark.parametrize(
+    ("legs", "expected"),
+    [
+        pytest.param(
+            [
+                {"origins": ["SFO"], "dests": ["NRT"]},
+                {"id": "hop", "mode": "cash", "dests": ["NRT", "OKA"]},
+                {"id": "return", "dests": "$origins"},
+            ],
+            {("NRT", "OKA")},
+            id="from-shortlist-landing",
+        ),
+        pytest.param(
+            [
+                {"origins": ["SFO"], "dests": ["NRT"], "mode": "either"},
+                {"id": "hop", "mode": "either", "dests": ["NRT", "OKA"], "window": HOP_DAY},
+                {"id": "return", "dests": "$origins"},
+            ],
+            {("NRT", "OKA")},
+            id="carried-union-landing",
+        ),
+        pytest.param(
+            [
+                {"origins": ["SFO"], "dests": ["NRT"]},
+                {"id": "pos", "mode": "cash", "optional": True, "dests": ["KIX"]},
+                {"id": "hop", "mode": "cash", "dests": ["NRT", "KIX", "OKA"], "window": HOP_DAY},
+                {"id": "return", "dests": "$origins"},
+            ],
+            {("KIX", "NRT"), ("KIX", "OKA"), ("NRT", "KIX"), ("NRT", "OKA")},
+            id="skip-source-landing",
+        ),
+        pytest.param(
+            [
+                {"origins": ["SFO"], "dests": ["NRT"]},
+                {
+                    "id": "hop",
+                    "mode": "cash",
+                    "origins": ["KIX"],
+                    "dests": ["KIX", "OKA"],
+                    "window": HOP_DAY,
+                },
+                {"id": "return", "dests": "$origins"},
+            ],
+            {("KIX", "OKA")},
+            id="override-origin",
+        ),
+        pytest.param(
+            [
+                {"origins": ["SFO"], "dests": ["NRT"]},
+                {"id": "hop", "mode": "cash", "dests": ["NRT"]},
+                {"id": "return", "dests": "$origins"},
+            ],
+            set(),
+            id="sole-pair-collapses",
+        ),
+    ],
+)
+def test_onward_bridge_pairs_exclude_same_airport(
+    base: str, legs: list[dict], expected: set[tuple[str, str]]
+) -> None:
+    set_plan(base, legs=legs)
+    _write_gateway_shortlist(base)
+    doc = shortlist.onward_minima(base, "hop", now=clock())
+    assert {(p["gateway"], p["onward_dest"]) for p in doc["bridge_pairs"]} == expected
 
 
 def test_onward_empty_chained_gateway_raises_nodata(base: str) -> None:

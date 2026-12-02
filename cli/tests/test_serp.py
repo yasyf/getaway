@@ -7,8 +7,9 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from _keychain import FakeKeychain
 
-from getaway import keys, serp
+from getaway import keys, prefs, serp
 
 FIXTURES = Path(__file__).parent / "fixtures"
 API_KEY = "serp-secret-test-key"
@@ -150,7 +151,13 @@ def test_search_normalizes_other_flights_only_response() -> None:
 
 
 @respx.mock
-def test_search_401_raises_auth_error_without_leaking_key() -> None:
+def test_search_401_evicts_the_cached_key_without_leaking_it(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
+) -> None:
+    monkeypatch.delenv(serp.API_KEY_ENV, raising=False)
+    prefs.init()
+    prefs.set_patch({serp.PREFS_KEY: "op://Vault/serpapi/credential"})
+    keychain.items[(f"getaway {serp.API_KEY_ENV}", "op://Vault/serpapi/credential")] = API_KEY
     respx.get(serp.BASE_URL).mock(
         return_value=httpx.Response(401, json={"error": "Invalid API key"})
     )
@@ -158,10 +165,11 @@ def test_search_401_raises_auth_error_without_leaking_key() -> None:
     with pytest.raises(keys.AuthError) as caught:
         serp.search("NRT", "OKA", "2026-09-10", "economy", api_key=API_KEY)
 
-    assert API_KEY not in str(caught.value)
+    assert str(caught.value) == "SerpApi rejected the API credential"
     assert API_KEY not in repr(caught.value)
     rendered = "".join(traceback.format_exception(caught.value))
     assert API_KEY not in rendered
+    assert keychain.items == {}
 
 
 @respx.mock
