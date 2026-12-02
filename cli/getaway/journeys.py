@@ -173,7 +173,7 @@ def _cash_leg(role: str, quote: dict, date: str) -> dict:
     cash["arrives_local"] = quote["arrives_local"]
     return {
         "role": role,
-        "id": f"cash:{quote['gateway']}:{quote['onward_dest']}:{date}",
+        "id": f"cash:{quote['gateway']}:{quote['onward_dest']}:{date}:{quote['cabin']}",
         "cabin": quote["cabin"],
         "source": None,
         "mode": "cash",
@@ -538,6 +538,7 @@ def _manual_chain_ref(intents: list[dict], chain: list[dict]) -> list[dict]:
                         "gateway": cand["origin"],
                         "onward_dest": cand["dest"],
                         "date": cand["date"],
+                        "cabin": cand["quote"]["cabin"],
                     },
                 }
             )
@@ -903,16 +904,24 @@ def _manual_chains(slug: str) -> list | None:
 
 def _resolve_manual_candidate(candidate: str | dict, pool: list[dict]) -> tuple[dict | None, str]:
     """Match a manual entry's candidate to its leg's runtime pool. An award availability id or a
-    cash ``(gateway, onward_dest, date)`` key must resolve to exactly one pool candidate; a
+    cash ``(gateway, onward_dest, date, cabin)`` key must resolve to exactly one pool candidate; a
     reference that has aged out of the shortlist/bridge since the manual write (or is cabin-
     ambiguous) is a runtime miss — disclosed rather than silently dropped."""
     if isinstance(candidate, str):
         matches = [c for c in pool if c["kind"] == "award" and c["cand"]["id"] == candidate]
         subject = f"award candidate {candidate!r}"
     else:
-        key = (candidate["gateway"], candidate["onward_dest"], candidate["date"])
+        key = (
+            candidate["gateway"],
+            candidate["onward_dest"],
+            candidate["date"],
+            candidate["cabin"],
+        )
         matches = [
-            c for c in pool if c["kind"] == "cash" and (c["origin"], c["dest"], c["date"]) == key
+            c
+            for c in pool
+            if c["kind"] == "cash"
+            and (c["origin"], c["dest"], c["date"], c["quote"]["cabin"]) == key
         ]
         subject = f"cash quote {key}"
     if len(matches) == 1:

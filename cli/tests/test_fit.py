@@ -165,6 +165,7 @@ def _cash_onward(
         "mode": "cash",
         "origin": origin,
         "dest": dest,
+        "cabin": "economy",
         "cash": {
             "duration_minutes": 180,
             "stops": len(conns),
@@ -270,6 +271,7 @@ def _cash_leg(
     arr: str,
     *,
     duration: int = 180,
+    cabin: str = "economy",
     connections: list[str] | None = None,
 ) -> dict:
     conns = connections or []
@@ -278,6 +280,7 @@ def _cash_leg(
         "mode": "cash",
         "origin": origin,
         "dest": dest,
+        "cabin": cabin,
         "cash": {
             "duration_minutes": duration,
             "stops": len(conns),
@@ -385,6 +388,87 @@ def test_cabin_below_minutes(
     assert cabin["matched"] is False
     assert cabin["below_cabin_minutes"] == expected_below_minutes
     assert result["preference_misses"] == expected_misses
+
+
+@pytest.mark.parametrize(
+    ("cash_cabin", "duration", "preferred", "expected_cabin", "expected_misses"),
+    [
+        pytest.param(
+            "economy",
+            60,
+            "business",
+            {"matched": False, "below_cabin_minutes": 60},
+            [("cabin", 60, "onward leg has 60 min below your preferred cabin")],
+            id="economy-hop-below-business",
+        ),
+        pytest.param(
+            "economy",
+            660,
+            "business",
+            {"matched": False, "below_cabin_minutes": 660},
+            [("cabin", 660, "onward leg has 660 min below your preferred cabin")],
+            id="economy-long-haul-below-business",
+        ),
+        pytest.param(
+            "premium",
+            660,
+            "business",
+            {"matched": False, "below_cabin_minutes": 660},
+            [("cabin", 660, "onward leg has 660 min below your preferred cabin")],
+            id="premium-long-haul-below-business",
+        ),
+        pytest.param(
+            "business",
+            660,
+            "business",
+            {"matched": True, "below_cabin_minutes": 0},
+            [],
+            id="business-matches-business",
+        ),
+        pytest.param(
+            "first",
+            660,
+            "business",
+            {"matched": False, "below_cabin_minutes": 0},
+            [],
+            id="first-above-business",
+        ),
+        pytest.param(
+            "economy",
+            660,
+            "economy",
+            {"matched": True, "below_cabin_minutes": 0},
+            [],
+            id="economy-matches-economy",
+        ),
+    ],
+)
+def test_cash_leg_cabin_fit_counts_its_whole_duration_below_preference(
+    cash_cabin: str,
+    duration: int,
+    preferred: str,
+    expected_cabin: dict,
+    expected_misses: list[tuple[str, int, str]],
+) -> None:
+    hop = seg("SFO", "FRA", "2026-09-05T11:00:00", "2026-09-06T07:00:00", 660, cabin="F")
+    legs = [
+        leg("outbound", [hop]),
+        _cash_leg(
+            "onward",
+            "FRA",
+            "NCE",
+            "2026-09-06T10:00:00",
+            "2026-09-06T12:00:00",
+            duration=duration,
+            cabin=cash_cabin,
+        ),
+    ]
+    preferences = {"cabin": {"value": preferred, "priority": "primary"}}
+    result = fit.journey_fit(trip(preferences, trip_type="one_way"), PREFS, legs, clock())
+    assert result["fit_facts"]["legs"][1]["cabin"] == expected_cabin
+    assert [
+        (miss["code"], miss["delta"], miss["annotation"]) for miss in result["preference_misses"]
+    ] == expected_misses
 
 
 def test_connections_flags_airport_change() -> None:

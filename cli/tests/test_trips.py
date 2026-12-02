@@ -1559,6 +1559,39 @@ def test_leg_strict_validator_rejects(ready: Path, bad_leg: dict) -> None:
         trips.set_patch(SLUG, {"plan": {"legs": [bad_leg]}})
 
 
+@pytest.mark.parametrize(
+    "cabin",
+    [
+        pytest.param("economy", id="one-cabin"),
+        pytest.param(["economy", "business"], id="cabins-to-compete"),
+    ],
+)
+def test_leg_cabin_accepts_one_cabin_or_a_distinct_list(ready: Path, cabin: object) -> None:
+    trips.new(SLUG)
+    leg = {"origins": ["SFO"], "mode": "cash", "dests": ["OKA"], "cabin": cabin}
+    doc = trips.set_patch(SLUG, {"plan": {"legs": [leg]}})
+    assert doc["plan"]["legs"][0]["cabin"] == cabin
+
+
+@pytest.mark.parametrize(
+    ("cabin", "match"),
+    [
+        pytest.param("cattle", r"must name cabins from .*got \['cattle'\]", id="unknown-cabin"),
+        pytest.param(
+            ["economy", "cattle"], r"must name cabins from .*got \['cattle'\]", id="unknown-in-list"
+        ),
+        pytest.param([], "non-empty list of distinct cabins", id="empty-list"),
+        pytest.param(["economy", "economy"], "non-empty list of distinct cabins", id="repeated"),
+        pytest.param(3, "must be a list of strings", id="not-a-cabin"),
+    ],
+)
+def test_leg_cabin_rejects(ready: Path, cabin: object, match: str) -> None:
+    trips.new(SLUG)
+    leg = {"origins": ["SFO"], "mode": "cash", "dests": ["OKA"], "cabin": cabin}
+    with pytest.raises(UsageError, match=match):
+        trips.set_patch(SLUG, {"plan": {"legs": [leg]}})
+
+
 def test_optional_and_role_and_window_validated_but_accepted(ready: Path) -> None:
     plan = {
         "legs": [
@@ -2275,7 +2308,12 @@ def test_manual_artifact_joins_expand_inputs_only_when_present(ready: Path) -> N
                 [
                     {
                         "leg_id": "outbound",
-                        "candidate": {"gateway": "SFO", "onward_dest": "NRT", "date": "2026-09-05"},
+                        "candidate": {
+                            "gateway": "SFO",
+                            "onward_dest": "NRT",
+                            "date": "2026-09-05",
+                            "cabin": "economy",
+                        },
                     },
                     {"leg_id": "return", "candidate": "RET"},
                 ]
@@ -2303,7 +2341,53 @@ def test_manual_artifact_rejects_award_id_on_cash_only_leg(ready: Path) -> None:
         trips.artifact_write(SLUG, "legs/manual.json", json.dumps(doc))
 
 
-def test_manual_artifact_rejects_unknown_cash_key(ready: Path) -> None:
+def _priced_economy_quote() -> dict:
+    return {
+        "gateway": "HND",
+        "onward_dest": "OKA",
+        "date": "2026-09-08",
+        "cabin": "economy",
+        "source": "fli",
+        "price": 120.0,
+        "currency": "USD",
+        "duration_minutes": 180,
+        "stops": 0,
+        "connections": [],
+        "airline": "JL",
+        "flight_number": "JL1",
+        "departs_local": "2026-09-08T09:00",
+        "arrives_local": "2026-09-08T12:00",
+    }
+
+
+@pytest.mark.parametrize(
+    ("candidate", "match"),
+    [
+        pytest.param(
+            {"gateway": "HND", "onward_dest": "OKA", "date": "2026-09-09", "cabin": "economy"},
+            "is not a priced quote",
+            id="unpriced-date",
+        ),
+        pytest.param(
+            {"gateway": "HND", "onward_dest": "OKA", "date": "2026-09-08", "cabin": "business"},
+            "is not a priced quote",
+            id="unpriced-cabin",
+        ),
+        pytest.param(
+            {"gateway": "HND", "onward_dest": "OKA", "date": "2026-09-08"},
+            r"missing=\['cabin'\]",
+            id="missing-cabin",
+        ),
+        pytest.param(
+            {"gateway": "HND", "onward_dest": "OKA", "date": "2026-09-08", "cabin": "coach"},
+            "cabin must be one of",
+            id="unknown-cabin",
+        ),
+    ],
+)
+def test_manual_artifact_rejects_unmatched_cash_key(
+    ready: Path, candidate: dict, match: str
+) -> None:
     trips.new(SLUG)
     plan = {"legs": [OUTBOUND, {"id": "onward", "dests": ["OKA"], "mode": "cash"}]}
     trips.set_patch(SLUG, {"cabin": "business", "plan": plan})
@@ -2311,19 +2395,27 @@ def test_manual_artifact_rejects_unknown_cash_key(ready: Path) -> None:
         SLUG, "legs/outbound/shortlist.json", json.dumps(shortlist_doc([{"id": "OB"}]))
     )
     trips.artifact_write(
-        SLUG, "legs/onward/bridge.json", json.dumps({"quotes": [], "failures": []})
+        SLUG,
+        "legs/onward/bridge.json",
+        json.dumps({"quotes": [_priced_economy_quote()], "failures": []}),
     )
     doc = [
         [
             {"leg_id": "outbound", "candidate": "OB"},
-            {
-                "leg_id": "onward",
-                "candidate": {"gateway": "HND", "onward_dest": "OKA", "date": "2026-09-08"},
-            },
+            {"leg_id": "onward", "candidate": candidate},
         ]
     ]
-    with pytest.raises(UsageError, match="is not a priced quote"):
+    with pytest.raises(UsageError, match=match):
         trips.artifact_write(SLUG, "legs/manual.json", json.dumps(doc))
+
+
+def test_bridge_artifact_rejects_unknown_cabin(ready: Path) -> None:
+    trips.new(SLUG)
+    quote = {**_priced_economy_quote(), "cabin": "coach"}
+    with pytest.raises(UsageError, match=r"quotes\[0\]\.cabin must be one of"):
+        trips.artifact_write(
+            SLUG, "legs/onward/bridge.json", json.dumps({"quotes": [quote], "failures": []})
+        )
 
 
 # R-F: the write boundary accepts a manual chain that covers every mandatory leg in plan order and

@@ -69,6 +69,15 @@ def _cabin_fit(detail: Detail, preferred_letter: str) -> dict:
     }
 
 
+def _cash_cabin_fit(leg: Leg, preferred_letter: str) -> dict:
+    letter = CABIN_PREFIX[leg["cabin"]]
+    below = cabin_rank(letter) < cabin_rank(preferred_letter)
+    return {
+        "matched": letter == preferred_letter,
+        "below_cabin_minutes": leg["cash"]["duration_minutes"] if below else 0,
+    }
+
+
 def _connections(detail: Detail) -> dict:
     segments = detail["segments"]
     airports = [seg["dest"] for seg in segments[:-1]]
@@ -99,7 +108,7 @@ def _cache_age_hours(fetched_at: str | None, now: dt.datetime) -> float | None:
     return round((now - dt.datetime.fromisoformat(fetched_at)).total_seconds() / 3600, 2)
 
 
-def _cash_leg_facts(leg: Leg) -> dict:
+def _cash_leg_facts(leg: Leg, preferred_letter: str) -> dict:
     # No seats.aero detail — detail-dependent facts stay absent (unknown = neutral).
     cash = leg["cash"]
     return {
@@ -108,6 +117,7 @@ def _cash_leg_facts(leg: Leg) -> dict:
         "origin": leg["origin"],
         "dest": leg["dest"],
         "elapsed_minutes": cash["duration_minutes"],
+        "cabin": _cash_cabin_fit(leg, preferred_letter),
         "stops": cash["stops"],
         "connections": cash["connections"],
         "airline": cash["airline"],
@@ -124,7 +134,7 @@ def _leg_facts(
     now: dt.datetime,
 ) -> dict:
     if leg.get("mode") == "cash":
-        return _cash_leg_facts(leg)
+        return _cash_leg_facts(leg, preferred_letter)
     detail = leg["detail"]
     origin, dest, dep_local, arr_local = _leg_endpoints(detail)
     token = _weekday(dep_local)
@@ -170,8 +180,9 @@ def journey_fit(
     ``legs`` is an ordered list of typed legs — for an optional-leg variant, this variant's own
     composed legs. An award leg is ``{role, mode:"award", detail, source, fetched_at?}`` where
     ``detail`` is an expanded seats.aero itinerary (segments carry local wall-clock times and
-    per-segment cabins); a cash leg is ``{role, mode:"cash", origin, dest, cash}`` and contributes
-    only elapsed time and cost — its detail-dependent facts stay absent (unknown = neutral). The
+    per-segment cabins); a cash leg is ``{role, mode:"cash", origin, dest, cabin, cash}`` and
+    contributes elapsed time, cost, and a cabin fit over its whole quoted duration — its
+    detail-dependent facts stay absent (unknown = neutral). The
     outbound leg is required; a non-return onward leg makes this a hybrid journey and a return leg
     makes it round-trip. The return-side gate stays plan-derived (:func:`trips._targets_origins`):
     the caller passes the variant's own plan legs, so a variant that skips the homeward leg is
@@ -263,8 +274,6 @@ def _preference_misses(fit_facts: dict, plan: dict) -> list[dict]:
 
     if "cabin" in preferences:
         for leg in fit_facts["legs"]:
-            if "cabin" not in leg:
-                continue
             below = leg["cabin"]["below_cabin_minutes"]
             if below:
                 misses.append(

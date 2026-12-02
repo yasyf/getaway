@@ -59,16 +59,21 @@ def multi_result(price: float | None, legs: list[object], *, duration: int = 300
     )
 
 
-def make_trip() -> None:
+def make_trip(
+    cabin: str = "economy", leg: dict | None = None, preferences: dict | None = None
+) -> None:
     prefs.init()
     trips.new(SLUG, now=clock())
     trips.set_patch(
         SLUG,
         {
-            "cabin": "business",
+            "cabin": cabin,
             "party": 1,
             "window": {"start": "2026-09-01", "end": "2026-09-30", "trip_length_days": 10},
-            "plan": {"legs": [{"origins": ["SFO"], "mode": "cash", "dests": ["OKA"]}]},
+            "plan": {
+                "legs": [{"origins": ["SFO"], "mode": "cash", "dests": ["OKA"], **(leg or {})}],
+                "preferences": preferences or {},
+            },
         },
     )
 
@@ -144,7 +149,7 @@ def test_quotes_the_cheapest_priced_result(getaway_home: Path) -> None:
     make_trip()
     write_onward([PAIR])
 
-    def search(g: str, d: str, date: str) -> list:  # fli returns cheapest-first
+    def search(g: str, d: str, date: str, cabin: str) -> list:
         return [fake_result(120.0, airline="NH", fn="NH303"), fake_result(200.0)]
 
     assert bridge.run(SLUG, "outbound", now=clock(), search=search) == {"quotes": 1, "failures": 0}
@@ -165,6 +170,120 @@ def test_quotes_the_cheapest_priced_result(getaway_home: Path) -> None:
         "departs_local": "2026-09-10T09:00",  # real observed Google Flights clock
         "arrives_local": "2026-09-10T12:00",
     }
+
+
+@pytest.mark.parametrize(
+    ("cabin", "leg", "preferences", "expected_cabins"),
+    [
+        pytest.param("business", {"cabin": "economy"}, {}, ["economy"], id="leg-declares-one"),
+        pytest.param(
+            "business",
+            {"cabin": ["premium", "business"]},
+            {},
+            ["premium", "business"],
+            id="leg-declares-cabins-to-compete",
+        ),
+        pytest.param("business", {}, {}, ["business"], id="undeclared-quotes-trip-cabin"),
+        pytest.param(
+            "economy",
+            {},
+            {"cabin": {"value": "first", "priority": "primary"}},
+            ["first"],
+            id="undeclared-quotes-cabin-preference",
+        ),
+    ],
+)
+def test_bridge_quotes_exactly_the_declared_cabins(
+    getaway_home: Path, cabin: str, leg: dict, preferences: dict, expected_cabins: list[str]
+) -> None:
+    make_trip(cabin, leg, preferences)
+    write_onward([PAIR])
+    calls: list[tuple[str, str, str, str]] = []
+
+    def search(g: str, d: str, date: str, cabin: str) -> list:
+        calls.append((g, d, date, cabin))
+        return [fake_result(120.0)]
+
+    assert bridge.run(SLUG, "outbound", now=clock(), search=search) == {
+        "quotes": len(expected_cabins),
+        "failures": 0,
+    }
+    assert calls == [("NRT", "OKA", "2026-09-10", c) for c in expected_cabins]
+    assert [q["cabin"] for q in bridge_out()["quotes"]] == expected_cabins
+
+
+def test_failure_row_names_the_cabin_it_failed_for(getaway_home: Path) -> None:
+    make_trip("business", {"cabin": ["economy", "business"]})
+    write_onward([PAIR])
+
+    def search(g: str, d: str, date: str, cabin: str) -> list | None:
+        return [fake_result(120.0)] if cabin == "economy" else None
+
+    assert bridge.run(SLUG, "outbound", now=clock(), search=search) == {"quotes": 1, "failures": 1}
+    doc = bridge_out()
+    assert [q["cabin"] for q in doc["quotes"]] == ["economy"]
+    assert doc["failures"] == [
+        {
+            "gateway": "NRT",
+            "onward_dest": "OKA",
+            "date": "2026-09-10",
+            "cabin": "business",
+            "reason": "no results returned",
+            "retryable": True,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cabin", "seat_type"),
+    [
+        ("economy", "ECONOMY"),
+        ("premium", "PREMIUM_ECONOMY"),
+        ("business", "BUSINESS"),
+        ("first", "FIRST"),
+    ],
+)
+def test_search_flights_requests_the_cabin_seat_type(
+    monkeypatch: pytest.MonkeyPatch, cabin: str, seat_type: str
+) -> None:
+    from fli.models import FlightSearchFilters, SeatType
+    from fli.search import SearchFlights
+
+    requested: list[SeatType] = []
+
+    def fake_search(self: SearchFlights, filters: FlightSearchFilters, top_n: int) -> list:
+        requested.append(filters.seat_type)
+        return []
+
+    monkeypatch.setattr(SearchFlights, "search", fake_search)
+    date = (dt.date.today() + dt.timedelta(days=365)).isoformat()
+    assert bridge._search_flights("NRT", "OKA", date, cabin) == []
+    assert requested == [SeatType[seat_type]]
+
+
+def test_serpapi_fallback_requests_each_cabin(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_trip("business", {"cabin": ["economy", "business"]})
+    write_onward([PAIR])
+    calls: list[str] = []
+
+    def serp_search(
+        origin: str, dest: str, date: str, cabin: str, api_key: str | None = None
+    ) -> list:
+        calls.append(cabin)
+        return [fake_result(90.0 if cabin == "economy" else 640.0)]
+
+    monkeypatch.setattr(bridge, "_search_flights", lambda g, d, date, cabin: None)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: "serp-key")
+    monkeypatch.setattr(bridge.serp, "search", serp_search)
+
+    assert bridge.run(SLUG, "outbound", now=clock()) == {"quotes": 2, "failures": 0}
+    assert calls == ["economy", "business"]
+    assert [(q["cabin"], q["source"], q["price"]) for q in bridge_out()["quotes"]] == [
+        ("economy", "serpapi", 90.0),
+        ("business", "serpapi", 640.0),
+    ]
 
 
 def test_connections_from_fli_multi_leg_are_non_final_arrival_iata(getaway_home: Path) -> None:
@@ -189,7 +308,7 @@ def test_connections_from_fli_multi_leg_are_non_final_arrival_iata(getaway_home:
         ),
     ]
     result = bridge.run(
-        SLUG, "outbound", now=clock(), search=lambda g, d, date: [multi_result(280.0, legs)]
+        SLUG, "outbound", now=clock(), search=lambda g, d, date, cabin: [multi_result(280.0, legs)]
     )
     assert result == {"quotes": 1, "failures": 0}
     quote = bridge_out()["quotes"][0]
@@ -221,7 +340,7 @@ def test_connections_from_fli_multi_leg_rewrites_oka_alias(getaway_home: Path) -
         ),
     ]
     result = bridge.run(
-        SLUG, "outbound", now=clock(), search=lambda g, d, date: [multi_result(280.0, legs)]
+        SLUG, "outbound", now=clock(), search=lambda g, d, date, cabin: [multi_result(280.0, legs)]
     )
     assert result == {"quotes": 1, "failures": 0}
     quote = bridge_out()["quotes"][0]
@@ -238,7 +357,7 @@ def test_connections_from_serp_multi_leg_are_non_final_arrival_iata(
         fake_leg(fn="UA1", dep_airport="NRT", arr_airport="FUK"),
         fake_leg(fn="NH2", dep_airport="FUK", arr_airport="OKA"),
     ]
-    monkeypatch.setattr(bridge, "_search_flights", lambda g, d, date: None)  # fli empty -> serp
+    monkeypatch.setattr(bridge, "_search_flights", lambda g, d, date, cabin: None)
     monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: "serp-key")
     monkeypatch.setattr(
         bridge.serp,
@@ -256,7 +375,7 @@ def test_connections_from_serp_multi_leg_are_non_final_arrival_iata(
 def test_zero_results_is_failed_never_no_fare(getaway_home: Path) -> None:
     make_trip()
     write_onward([PAIR])
-    assert bridge.run(SLUG, "outbound", now=clock(), search=lambda g, d, date: None) == {
+    assert bridge.run(SLUG, "outbound", now=clock(), search=lambda g, d, date, cabin: None) == {
         "quotes": 0,
         "failures": 1,
     }
@@ -271,7 +390,7 @@ def test_only_unpriced_results_is_failed(getaway_home: Path) -> None:
     make_trip()
     write_onward([PAIR])
     result = bridge.run(
-        SLUG, "outbound", now=clock(), search=lambda g, d, date: [fake_result(None)]
+        SLUG, "outbound", now=clock(), search=lambda g, d, date, cabin: [fake_result(None)]
     )
     assert result == {"quotes": 0, "failures": 1}
     assert bridge_out()["failures"][0]["retryable"] is True
@@ -281,7 +400,7 @@ def test_search_exception_is_retryable_failure(getaway_home: Path) -> None:
     make_trip()
     write_onward([PAIR])
 
-    def boom(g: str, d: str, date: str) -> list:
+    def boom(g: str, d: str, date: str, cabin: str) -> list:
         raise RuntimeError("google 500")
 
     assert bridge.run(SLUG, "outbound", now=clock(), search=boom) == {"quotes": 0, "failures": 1}
@@ -297,7 +416,7 @@ def test_fli_success_never_calls_serpapi(
     write_onward([PAIR])
     serp_calls: list[str] = []
 
-    monkeypatch.setattr(bridge, "_search_flights", lambda g, d, date: [fake_result(120.0)])
+    monkeypatch.setattr(bridge, "_search_flights", lambda g, d, date, cabin: [fake_result(120.0)])
 
     def resolve_api_key_if_available() -> str:
         serp_calls.append("resolve")
@@ -324,7 +443,7 @@ def test_fli_error_falls_back_to_serpapi(
     write_onward([PAIR])
     calls: list[tuple] = []
 
-    def fli_search(origin: str, dest: str, date: str) -> list:
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
         raise RuntimeError("google 500")
 
     def serp_search(
@@ -369,7 +488,7 @@ def test_fli_without_priced_results_falls_back_to_serpapi(
     write_onward([PAIR])
     calls: list[tuple] = []
 
-    monkeypatch.setattr(bridge, "_search_flights", lambda g, d, date: fli_results)
+    monkeypatch.setattr(bridge, "_search_flights", lambda g, d, date, cabin: fli_results)
     monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: "serp-key")
 
     def serp_search(
@@ -391,7 +510,7 @@ def test_both_search_backends_fail_once(
     make_trip()
     write_onward([PAIR])
 
-    def fli_search(origin: str, dest: str, date: str) -> list:
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
         raise RuntimeError("google 500")
 
     def serp_search(
@@ -411,6 +530,7 @@ def test_both_search_backends_fail_once(
                 "gateway": "NRT",
                 "onward_dest": "OKA",
                 "date": "2026-09-10",
+                "cabin": "economy",
                 "reason": "search error: serpapi 500",
                 "retryable": True,
             }
@@ -425,7 +545,7 @@ def test_missing_serpapi_key_preserves_fli_failure_detail(
     write_onward([PAIR])
     serp_calls: list[str] = []
 
-    def fli_search(origin: str, dest: str, date: str) -> list:
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
         raise RuntimeError("google 500")
 
     def serp_search(
@@ -447,6 +567,7 @@ def test_missing_serpapi_key_preserves_fli_failure_detail(
                 "gateway": "NRT",
                 "onward_dest": "OKA",
                 "date": "2026-09-10",
+                "cabin": "economy",
                 "reason": "search error: google 500; fallback: no serpapi key",
                 "retryable": True,
             }
@@ -459,7 +580,7 @@ def test_past_origin_local_date_is_nonretryable_and_never_queried(getaway_home: 
     write_onward([{"gateway": "NRT", "onward_dest": "OKA", "date": "2026-08-01"}])  # past in JST
     calls: list[str] = []
 
-    def search(g: str, d: str, date: str) -> list:
+    def search(g: str, d: str, date: str, cabin: str) -> list:
         calls.append(date)
         return [fake_result(120.0)]
 
@@ -475,7 +596,7 @@ def test_unknown_gateway_code_crashes(getaway_home: Path) -> None:
     write_onward([{"gateway": "ZZZ", "onward_dest": "OKA", "date": "2026-08-01"}])
     calls: list[str] = []
 
-    def search(g: str, d: str, date: str) -> list:
+    def search(g: str, d: str, date: str, cabin: str) -> list:
         calls.append(date)
         return [fake_result(90.0)]
 
@@ -489,7 +610,7 @@ def test_non_table_gateway_gets_past_date_guard(getaway_home: Path) -> None:
     write_onward([{"gateway": "SYD", "onward_dest": "OKA", "date": "2026-08-01"}])
     calls: list[str] = []
 
-    def search(g: str, d: str, date: str) -> list:
+    def search(g: str, d: str, date: str, cabin: str) -> list:
         calls.append(date)
         return [fake_result(90.0)]
 
@@ -529,7 +650,7 @@ def test_oka_alias_fix_patches_encode_and_decode(getaway_home: Path) -> None:
 def test_bridge_stamps_its_node(getaway_home: Path) -> None:
     make_trip()
     write_onward([PAIR])
-    bridge.run(SLUG, "outbound", now=clock(), search=lambda g, d, date: [fake_result(120.0)])
+    bridge.run(SLUG, "outbound", now=clock(), search=lambda g, d, date, cabin: [fake_result(120.0)])
     assert trips.phase_check(SLUG, "bridge:outbound", now=clock())[1] is not None
 
 
@@ -555,5 +676,12 @@ def test_positioning_onward_bridges_to_quotes(getaway_home: Path) -> None:
     )
     onward = shortlist.onward_minima(SLUG, "pos", now=clock())
     assert onward["bridge_pairs"]  # positioning prices SFO->LAX over the window (no dead plumbing)
-    out = bridge.run(SLUG, "pos", now=clock(), search=lambda g, d, date: [fake_result(120.0)])
+    out = bridge.run(
+        SLUG, "pos", now=clock(), search=lambda g, d, date, cabin: [fake_result(120.0)]
+    )
     assert out == {"quotes": 2, "failures": 0}
+    quotes = json.loads(trips.artifact_read(SLUG, "legs/pos/bridge.json"))["quotes"]
+    assert [(q["date"], q["cabin"]) for q in quotes] == [
+        ("2026-09-01", "business"),
+        ("2026-09-02", "business"),
+    ]

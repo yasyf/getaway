@@ -395,6 +395,18 @@ onboarding, and in-flight v1 trips are discarded, not migrated.
   validation, with no migration story.
 
 ### Fixed
+- Cash legs price in the cabin the planner decides for them, not
+  economy alone. The bridge hardcoded economy, so an 11-hour `either`
+  leg on a business trip never put a cash business fare against the
+  award, and a cash leg carried no cabin fit fact, so the economy
+  long-haul raised no cabin miss. A leg's `cabin` takes one cabin or a
+  list of distinct cabins to compete, the planner's per-leg call from
+  the ask. The bridge quotes exactly that, or the trip's preferred
+  cabin when the leg declares none, and every quote and failure names
+  its cabin. Listed cabins compose as distinct journeys
+  (`cash:<gateway>:<dest>:<date>:<cabin>`), and a cash leg below the
+  preferred cabin counts its whole duration as cabin-fit minutes.
+  `legs/manual.json` cash candidates name their `cabin`.
 - Cross-airport connections are clock-checked: composition converts both
   sides of an airport-change boundary to UTC through IANA timezones
   (`airportsdata`) and enforces `layovers.min_airport_transfer_minutes`

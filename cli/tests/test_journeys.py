@@ -715,7 +715,7 @@ def test_gateway_cash_hybrid_composes_typed_legs(home: Path) -> None:
     doc = _run(slug)
     (journey,) = doc["journeys"]
     assert journey["kind"] == "award→cash"
-    assert journey["id"] == "outbound:GW-NRT:J|onward:cash:NRT:OKA:2026-09-08:economy"
+    assert journey["id"] == "outbound:GW-NRT:J|onward:cash:NRT:OKA:2026-09-08:economy:economy"
     assert [(leg["role"], leg["mode"]) for leg in journey["legs"]] == [
         ("outbound", "award"),
         ("onward", "cash"),
@@ -763,7 +763,7 @@ def test_bridge_quotes_keyed_by_date_not_just_pair(home: Path) -> None:
         ],
     )
     doc = _run(slug)
-    by_date = {j["legs"][1]["id"].rsplit(":", 1)[-1]: j for j in doc["journeys"]}
+    by_date = {j["legs"][1]["cash"]["depart_date"]: j for j in doc["journeys"]}
     assert set(by_date) == {"2026-09-08", "2026-09-15"}
     assert by_date["2026-09-08"]["cost"]["cash"][0]["amount_cents"] == 12000
     assert by_date["2026-09-15"]["cost"]["cash"][0]["amount_cents"] == 20000
@@ -771,6 +771,73 @@ def test_bridge_quotes_keyed_by_date_not_just_pair(home: Path) -> None:
     onward_15 = next(f for f in by_date["2026-09-15"]["fit_facts"]["legs"] if f["role"] == "onward")
     assert onward_08["departs_local"] == "2026-09-08T09:00"
     assert onward_15["departs_local"] == "2026-09-15T09:00"
+
+
+ECONOMY_HOP_JID = "outbound:GW-NRT:J|onward:cash:NRT:OKA:2026-09-08:economy:economy"
+BUSINESS_HOP_JID = "outbound:GW-NRT:J|onward:cash:NRT:OKA:2026-09-08:business:business"
+
+
+@pytest.mark.parametrize(
+    ("preferences", "expected_misses"),
+    [
+        pytest.param(
+            {"cabin": {"value": "business", "priority": "note"}},
+            {
+                ECONOMY_HOP_JID: [
+                    {
+                        "code": "cabin",
+                        "delta": 180,
+                        "annotation": "onward leg has 180 min below your preferred cabin",
+                    }
+                ],
+                BUSINESS_HOP_JID: [],
+            },
+            id="business-preference-flags-the-economy-hop",
+        ),
+        pytest.param(
+            {},
+            {ECONOMY_HOP_JID: [], BUSINESS_HOP_JID: []},
+            id="no-cabin-preference-no-miss",
+        ),
+    ],
+)
+def test_cash_cabin_variants_of_one_pair_compose_as_distinct_journeys(
+    home: Path, preferences: dict, expected_misses: dict[str, list[dict]]
+) -> None:
+    slug = make_trip({**HYBRID_ONE_WAY, "preferences": preferences})
+    seed("GW-NRT", ob_detail("GW-NRT", dest="NRT"))
+    write_hybrid(
+        slug,
+        gateways=[gw_cand("GW-NRT", "NRT")],
+        quotes=[
+            cash_quote("NRT", "OKA", 120.0, cabin="economy"),
+            cash_quote("NRT", "OKA", 900.0, cabin="business"),
+        ],
+    )
+    by_id = {j["id"]: j for j in _run(slug)["journeys"]}
+    assert {
+        jid: (
+            journey["legs"][1]["id"],
+            journey["legs"][1]["cabin"],
+            journey["cost"]["cash"][0]["amount_cents"],
+            journey["fit_facts"]["legs"][1]["cabin"],
+        )
+        for jid, journey in by_id.items()
+    } == {
+        ECONOMY_HOP_JID: (
+            "cash:NRT:OKA:2026-09-08:economy",
+            "economy",
+            12000,
+            {"matched": False, "below_cabin_minutes": 180},
+        ),
+        BUSINESS_HOP_JID: (
+            "cash:NRT:OKA:2026-09-08:business",
+            "business",
+            90000,
+            {"matched": True, "below_cabin_minutes": 0},
+        ),
+    }
+    assert {jid: journey["preference_misses"] for jid, journey in by_id.items()} == expected_misses
 
 
 def test_either_onward_composes_both_award_and_cash_variants(home: Path) -> None:
@@ -999,13 +1066,13 @@ def test_avoid_transit_gates_hybrid_boundary_with_named_reason(home: Path) -> No
     assert doc["journeys"] == []
     assert doc["gated"] == [
         {
-            "journey_id": "outbound:GW-NRT:J|onward:cash:NRT:OKA:2026-09-08:economy",
+            "journey_id": "outbound:GW-NRT:J|onward:cash:NRT:OKA:2026-09-08:economy:economy",
             "reason": "transits NRT, which you avoid",
         }
     ]
 
 
-CASH_HOP_JID = "outbound:GW-NRT:J|onward:cash:NRT:OKA:2026-09-08:economy"
+CASH_HOP_JID = "outbound:GW-NRT:J|onward:cash:NRT:OKA:2026-09-08:economy:economy"
 
 
 def _write_cash_hop(slug: str, connections: list[str]) -> None:
@@ -1357,10 +1424,9 @@ def test_positioning_cash_leg_composes_as_an_ordinary_chain_leg(home: Path) -> N
         ("onward", "award"),
     ]
     assert journey["fit_facts"]["trip_length_days"] is None  # no homeward leg, one-way shape
-    # The positioning cash leg contributes no cabin fact and no cabin miss.
     positioning_fact = journey["fit_facts"]["legs"][0]
     assert positioning_fact["mode"] == "cash"
-    assert "cabin" not in positioning_fact
+    assert positioning_fact["cabin"] == {"matched": False, "below_cabin_minutes": 180}
     assert all(m["code"] != "cabin" for m in journey["preference_misses"])
     assert journey["cost"]["cash"][0]["amount_cents"] == 9000
 
@@ -1404,12 +1470,12 @@ def test_optional_positioning_leg_yields_both_positioned_and_direct_variants(hom
     by_id = {journey["id"]: journey for journey in doc["journeys"]}
     # The positioned variant carries the leg id segment; the skip variant simply lacks it.
     assert set(by_id) == {
-        "positioning:cash:SFO:LAX:2026-09-03:economy|onward:ONW-LAX:J",
+        "positioning:cash:SFO:LAX:2026-09-03:economy:economy|onward:ONW-LAX:J",
         "onward:ONW-SFO:J",
     }
     # the full variant never departs SFO — positioning's LAX landing anchors the onward leg
-    assert "positioning:cash:SFO:LAX:2026-09-03:economy|onward:ONW-SFO:J" not in by_id
-    positioned = by_id["positioning:cash:SFO:LAX:2026-09-03:economy|onward:ONW-LAX:J"]
+    assert "positioning:cash:SFO:LAX:2026-09-03:economy:economy|onward:ONW-SFO:J" not in by_id
+    positioned = by_id["positioning:cash:SFO:LAX:2026-09-03:economy:economy|onward:ONW-LAX:J"]
     direct = by_id["onward:ONW-SFO:J"]
     assert positioned["kind"] == "cash→award"
     assert [(leg["role"], leg["mode"]) for leg in positioned["legs"]] == [
@@ -1435,7 +1501,7 @@ def test_optional_leg_skip_variant_absent_without_a_home_origin_candidate(home: 
     _positioning_bridge(slug)
     doc = _run(slug)
     assert [journey["id"] for journey in doc["journeys"]] == [
-        "positioning:cash:SFO:LAX:2026-09-03:economy|onward:ONW:J"
+        "positioning:cash:SFO:LAX:2026-09-03:economy:economy|onward:ONW:J"
     ]
     assert "leads" not in doc
 
@@ -1520,7 +1586,7 @@ def test_skip_variant_first_leg_explicit_origins_replace_the_home_filter(home: P
     doc = _run(slug)
     # both variants depart LAX per the onward leg's own declaration — uniform across variants
     assert {journey["id"] for journey in doc["journeys"]} == {
-        "positioning:cash:SFO:LAX:2026-09-03:economy|onward:ONW:J",
+        "positioning:cash:SFO:LAX:2026-09-03:economy:economy|onward:ONW:J",
         "onward:ONW:J",
     }
 
@@ -2039,7 +2105,12 @@ def test_manual_cash_leg_chain_prices_with_provenance(home: Path) -> None:
                 {"leg_id": "outbound", "candidate": "OB"},
                 {
                     "leg_id": "onward",
-                    "candidate": {"gateway": "HND", "onward_dest": "OKA", "date": "2026-09-08"},
+                    "candidate": {
+                        "gateway": "HND",
+                        "onward_dest": "OKA",
+                        "date": "2026-09-08",
+                        "cabin": "economy",
+                    },
                 },
             ]
         ],
@@ -2049,6 +2120,41 @@ def test_manual_cash_leg_chain_prices_with_provenance(home: Path) -> None:
     assert journey["kind"] == "award→cash"
     assert journey["provenance"] == "manual"
     assert journey["cost"]["cash"][0]["amount_cents"] == 24000
+
+
+@pytest.mark.parametrize(
+    ("cabin", "expected_cents"),
+    [("economy", 24000), ("business", 95000)],
+    ids=["economy-quote", "business-quote"],
+)
+def test_manual_cash_candidate_resolves_its_cabin_variant(
+    home: Path, cabin: str, expected_cents: int
+) -> None:
+    slug = make_trip(CASH_ONWARD)
+    seed("OB", ob_detail("OB"))
+    trips.artifact_write(
+        slug,
+        "legs/outbound/shortlist.json",
+        json.dumps(shortlist_doc([cand("OB", "SFO", "NRT", "2026-09-05")])),
+    )
+    quotes = [
+        cash_quote("HND", "OKA", 240.0, cabin="economy"),
+        cash_quote("HND", "OKA", 950.0, cabin="business"),
+    ]
+    trips.artifact_write(
+        slug, "legs/onward/bridge.json", json.dumps({"quotes": quotes, "failures": []})
+    )
+    candidate = {"gateway": "HND", "onward_dest": "OKA", "date": "2026-09-08", "cabin": cabin}
+    write_manual(
+        slug,
+        [[{"leg_id": "outbound", "candidate": "OB"}, {"leg_id": "onward", "candidate": candidate}]],
+    )
+    doc = _run(slug)
+    (journey,) = doc["journeys"]
+    assert journey["provenance"] == "manual"
+    assert journey["id"] == f"outbound:OB:J|onward:cash:HND:OKA:2026-09-08:{cabin}:{cabin}"
+    assert journey["cost"]["cash"][0]["amount_cents"] == expected_cents
+    assert "manual_rejected" not in doc
 
 
 def test_manual_continuity_violation_lands_in_manual_rejected(home: Path) -> None:

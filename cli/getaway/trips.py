@@ -241,6 +241,15 @@ def _str_list(value: object, label: str) -> list[str]:
     return result
 
 
+def _validate_leg_cabin(value: object, label: str) -> None:
+    cabins = [value] if isinstance(value, str) else _str_list(value, label)
+    if not cabins or len(set(cabins)) != len(cabins):
+        raise UsageError(f"{label} must be one cabin or a non-empty list of distinct cabins")
+    bad = sorted(cabin for cabin in cabins if cabin not in CABIN_PREFIX)
+    if bad:
+        raise UsageError(f"{label} must name cabins from {sorted(CABIN_PREFIX)}, got {bad}")
+
+
 def _vetoed_dests(merged: dict) -> set[str]:
     return set(merged["avoid_final_destinations"]) | set(prefs.show()["avoid_destinations"])
 
@@ -423,8 +432,8 @@ def _validate_leg(leg: object, index: int, leg_id: str, merged: dict) -> None:
             raise UsageError(f"{label}.stay_nights must be positive")
         if low > high:
             raise UsageError(f"{label}.stay_nights.min must be <= max")
-    if "cabin" in leg and leg["cabin"] not in CABIN_PREFIX:
-        raise UsageError(f"{label}.cabin must be one of {sorted(CABIN_PREFIX)}")
+    if "cabin" in leg:
+        _validate_leg_cabin(leg["cabin"], f"{label}.cabin")
     if "optional" in leg and not isinstance(leg["optional"], bool):
         raise UsageError(f"{label}.optional must be a boolean")
     if "buckets" in leg:
@@ -957,7 +966,8 @@ def _validate_bridge_quote(quote: object, label: str) -> None:
     require_str(quote["gateway"], f"{label}.gateway")
     require_str(quote["onward_dest"], f"{label}.onward_dest")
     _iso_date(quote["date"], f"{label}.date")
-    require_str(quote["cabin"], f"{label}.cabin")
+    if require_str(quote["cabin"], f"{label}.cabin") not in CABIN_PREFIX:
+        raise UsageError(f"{label}.cabin must be one of {sorted(CABIN_PREFIX)}")
     require_str(quote["source"], f"{label}.source")
     if not isinstance(quote["price"], (int, float)) or isinstance(quote["price"], bool):
         raise UsageError(f"{label}.price must be a number")
@@ -1053,11 +1063,11 @@ def _manual_award_ids(slug: str, leg_id: str) -> set[str]:
     return {c["id"] for c in doc["candidates"]} if doc is not None else set()
 
 
-def _manual_cash_keys(slug: str, leg_id: str) -> set[tuple[str, str, str]]:
+def _manual_cash_keys(slug: str, leg_id: str) -> set[tuple[str, str, str, str]]:
     doc = _read_json_artifact(slug, f"legs/{leg_id}/bridge.json")
     if doc is None:
         return set()
-    return {(q["gateway"], q["onward_dest"], q["date"]) for q in doc["quotes"]}
+    return {(q["gateway"], q["onward_dest"], q["date"], q["cabin"]) for q in doc["quotes"]}
 
 
 def _validate_manual_candidate(slug: str, leg: dict, candidate: object, label: str) -> None:
@@ -1073,16 +1083,20 @@ def _validate_manual_candidate(slug: str, leg: dict, candidate: object, label: s
                 f"{label}.candidate {candidate!r} is not in leg {leg_id!r}'s shortlist"
             )
         return
-    key = require_keys(candidate, {"gateway", "onward_dest", "date"}, f"{label}.candidate")
+    key = require_keys(
+        candidate, {"gateway", "onward_dest", "date", "cabin"}, f"{label}.candidate"
+    )
     if mode not in ("cash", "either"):
         raise UsageError(f"{label}.candidate is a cash quote but leg {leg_id!r} is award-only")
     require_str(key["gateway"], f"{label}.candidate.gateway")
     require_str(key["onward_dest"], f"{label}.candidate.onward_dest")
     _iso_date(key["date"], f"{label}.candidate.date")
-    triple = (key["gateway"], key["onward_dest"], key["date"])
-    if triple not in _manual_cash_keys(slug, leg_id):
+    if require_str(key["cabin"], f"{label}.candidate.cabin") not in CABIN_PREFIX:
+        raise UsageError(f"{label}.candidate.cabin must be one of {sorted(CABIN_PREFIX)}")
+    quote_key = (key["gateway"], key["onward_dest"], key["date"], key["cabin"])
+    if quote_key not in _manual_cash_keys(slug, leg_id):
         raise UsageError(
-            f"{label}.candidate {triple} is not a priced quote in leg {leg_id!r}'s bridge"
+            f"{label}.candidate {quote_key} is not a priced quote in leg {leg_id!r}'s bridge"
         )
 
 

@@ -44,7 +44,7 @@ The avoid union — prefs `avoid_destinations` plus the trip's `avoid_final_dest
 
 ## Cabin is decided per leg, by judgment
 
-The cash-or-award cabin call happens leg by leg — a judgment fed by duration fit facts, not a cutoff constant — never once per trip. A business award with an economy cash hop onward is the intended shape, not an inconsistency. (cc-notes 9d2d74b3)
+The cash-or-award cabin call happens leg by leg — a judgment fed by duration fit facts, not a cutoff constant — never once per trip. A business award with an economy cash hop onward is the intended shape, not an inconsistency. That judgment lands in each cash-priced leg's `cabin`, one cabin or a list to compete, and the bridge quotes exactly what the leg declares. (cc-notes 9d2d74b3)
 
 ## Composition is bounded, and every cut is disclosed
 

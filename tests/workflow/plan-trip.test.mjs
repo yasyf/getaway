@@ -998,7 +998,7 @@ test('assess: the prompt carries the journey contract — misses weighed, stretc
   assert.match(assess.prompt, /layovers\.style/);
   assert.match(assess.prompt, /preference_misses/);
   assert.match(assess.prompt, /never let a preference gate/);
-  assert.match(assess.prompt, /"cash" leg carries elapsed time and cost only/);
+  assert.match(assess.prompt, /"cash" leg carries its quoted cabin, elapsed time, and cost but no seat detail/);
   assert.match(assess.prompt, /notable stretches: up to 2 journeys/);
   assert.match(assess.prompt, /beyond the presentation cut/);
   assert.match(assess.prompt, /trip phase-done my-trip assess/);

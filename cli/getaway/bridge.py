@@ -15,8 +15,10 @@ library API (Google Flights). Three hardenings from recorded papercuts are codif
 * **Zero is a failure, not "no fare".** Zero results for a viable route surface as
   ``failed{retryability}`` — never as a "no cash fare" quote we can't actually stand behind.
 
-Spends no seats.aero quota; cabin choice per cash leg is model judgment fed by duration fit facts,
-so bridge quotes the positioning cabin (economy) and reports duration.
+Spends no seats.aero quota. The cabin a cash leg is quoted in is the planner's per-leg call,
+recorded as the leg's ``cabin``: one cabin, or a list whose cabins compete as distinct quotes. Each
+pair is quoted in exactly what the leg declares, or in the trip's preferred cabin when it declares
+none, and every quote and failure row names its cabin.
 """
 
 import datetime as dt
@@ -28,7 +30,7 @@ from typing import Any
 
 import click
 
-from getaway import airports, prefs, serp, trips
+from getaway import airports, fit, prefs, serp, trips
 from getaway.paths import emit, map_errors, utcnow
 
 Row = dict[str, Any]
@@ -38,6 +40,12 @@ Row = dict[str, Any]
 _ALIAS_FROM = "NAH"
 _ALIAS_TO = "OKA"
 _TOP_N = 5
+_SEAT_TYPES = {
+    "economy": "ECONOMY",
+    "premium": "PREMIUM_ECONOMY",
+    "business": "BUSINESS",
+    "first": "FIRST",
+}
 
 _oka_installed = False
 
@@ -76,7 +84,7 @@ def _install_oka_fix() -> None:
     _oka_installed = True
 
 
-def _search_flights(origin: str, dest: str, date: str) -> list | None:
+def _search_flights(origin: str, dest: str, date: str, cabin: str) -> list | None:
     _install_oka_fix()
     from fli.models import (
         Airport,
@@ -99,7 +107,7 @@ def _search_flights(origin: str, dest: str, date: str) -> list | None:
         trip_type=TripType.ONE_WAY,
         passenger_info=PassengerInfo(adults=1),
         flight_segments=[segment],
-        seat_type=SeatType.ECONOMY,
+        seat_type=SeatType[_SEAT_TYPES[cabin]],
         stops=MaxStops.ANY,
         sort_by=SortBy.CHEAPEST,
     )
@@ -110,9 +118,9 @@ def _priced(results: list | None) -> list:
     return [result for result in (results or []) if result.price is not None]
 
 
-def _search_with_fallback(origin: str, dest: str, date: str) -> _SearchOutcome:
+def _search_with_fallback(origin: str, dest: str, date: str, cabin: str) -> _SearchOutcome:
     try:
-        results = _search_flights(origin, dest, date)
+        results = _search_flights(origin, dest, date, cabin)
     except Exception as err:
         fli_error = err
     else:
@@ -125,7 +133,7 @@ def _search_with_fallback(origin: str, dest: str, date: str) -> _SearchOutcome:
         reason = f"search error: {fli_error}" if fli_error is not None else "no results returned"
         return _SearchOutcome(None, "fli", f"{reason}; fallback: no serpapi key")
     return _SearchOutcome(
-        serp.search(origin, dest, date, "economy", api_key=api_key),
+        serp.search(origin, dest, date, cabin, api_key=api_key),
         "serpapi",
     )
 
@@ -141,13 +149,13 @@ def _iata(airport: Any) -> str:
     return _rewrite_alias(airport.name if isinstance(airport, Enum) else airport)
 
 
-def _quote(gateway: str, dest: str, date: str, result: Any, source: str) -> dict:
+def _quote(gateway: str, dest: str, date: str, cabin: str, result: Any, source: str) -> dict:
     first, last = result.legs[0], result.legs[-1]
     return {
         "gateway": gateway,
         "onward_dest": dest,
         "date": date,
-        "cabin": "economy",
+        "cabin": cabin,
         "source": source,
         "price": result.price,
         "currency": result.currency or "USD",
@@ -161,9 +169,9 @@ def _quote(gateway: str, dest: str, date: str, result: Any, source: str) -> dict
     }
 
 
-def _price_pair(pair: Row, now: Callable[[], dt.datetime], search: Callable) -> dict:
+def _price_pair(pair: Row, cabin: str, now: Callable[[], dt.datetime], search: Callable) -> dict:
     gateway, dest, date = pair["gateway"], pair["onward_dest"], pair["date"]
-    base = {"gateway": gateway, "onward_dest": dest, "date": date}
+    base = {"gateway": gateway, "onward_dest": dest, "date": date, "cabin": cabin}
     local_today = airports.local_today(gateway, now())
     if dt.date.fromisoformat(date) < local_today:
         return {
@@ -173,7 +181,7 @@ def _price_pair(pair: Row, now: Callable[[], dt.datetime], search: Callable) -> 
             "retryable": False,
         }
     try:
-        searched = search(gateway, dest, date)
+        searched = search(gateway, dest, date, cabin)
     except Exception as err:  # Search backends surface HTTP/timeout/parse failures as exceptions.
         return {"state": "failed", **base, "reason": f"search error: {err}", "retryable": True}
     outcome = searched if isinstance(searched, _SearchOutcome) else _SearchOutcome(searched, "fli")
@@ -187,7 +195,14 @@ def _price_pair(pair: Row, now: Callable[[], dt.datetime], search: Callable) -> 
             "reason": outcome.failure_detail or "no results returned",
             "retryable": True,
         }
-    return {"state": "quoted", "quote": _quote(gateway, dest, date, priced[0], outcome.source)}
+    quote = _quote(gateway, dest, date, cabin, priced[0], outcome.source)
+    return {"state": "quoted", "quote": quote}
+
+
+def _quoted_cabins(trip: dict, leg_id: str) -> list[str]:
+    intent = next(entry for entry in trip["plan"]["legs"] if entry["id"] == leg_id)
+    cabin = intent.get("cabin", fit.preferred_cabin(trip))
+    return [cabin] if isinstance(cabin, str) else cabin
 
 
 def run(
@@ -201,14 +216,16 @@ def run(
     node_id = f"bridge:{leg}"
     inputs_fp = trips.capture_inputs_fp(trip, prefs_doc, node_id)
     onward = json.loads(trips.artifact_read(slug, f"legs/{leg}/onward.json"))
+    cabins = _quoted_cabins(trip, leg)
     quotes: list[dict] = []
     failures: list[dict] = []
     for pair in onward["bridge_pairs"]:
-        priced = _price_pair(pair, now, search)
-        if priced["state"] == "quoted":
-            quotes.append(priced["quote"])
-        else:
-            failures.append({k: v for k, v in priced.items() if k != "state"})
+        for cabin in cabins:
+            priced = _price_pair(pair, cabin, now, search)
+            if priced["state"] == "quoted":
+                quotes.append(priced["quote"])
+            else:
+                failures.append({k: v for k, v in priced.items() if k != "state"})
     doc = {"quotes": quotes, "failures": failures}
     trips.artifact_write(slug, f"legs/{leg}/bridge.json", json.dumps(doc, separators=(",", ":")))
     trips.phase_done(slug, node_id, inputs_fp=inputs_fp, now=now)
