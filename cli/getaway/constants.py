@@ -39,6 +39,7 @@ RETURN_EXPANSION_BUDGET_PER_ENDPOINT = 12
 # Chain-builder beam: candidate chains cheap-ranked on (miles, cash) are capped here BEFORE any
 # /trips expansion spends quota — only survivors expand. Overridable via plan.tuning.beam_width.
 COMPOSE_BEAM_WIDTH = 64
+BRIDGE_PAIR_BUDGET = 24
 
 # Per-trip search-width knobs; an absent key falls to its constant (the single default source).
 # Trip-scoped judgment, never a prefs key. Ranking constants (MILEAGE_BAND, notable/widen) fixed.
@@ -46,6 +47,7 @@ TUNING_DEFAULTS = {
     "presentation_limit": PRESENTATION_LIMIT,
     "expansion_budget_per_endpoint": EXPANSION_BUDGET_PER_ENDPOINT,
     "beam_width": COMPOSE_BEAM_WIDTH,
+    "bridge_pair_budget": BRIDGE_PAIR_BUDGET,
     "sweep_page_budget": SWEEP_PAGE_BUDGET,
     "date_padding_days": SOFT_DATE_SEARCH_PADDING_DAYS,
 }

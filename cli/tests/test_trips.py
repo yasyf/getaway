@@ -1107,6 +1107,7 @@ def test_plan_tuning_accepts_positive_int_overrides(ready: Path) -> None:
         pytest.param({"sweep_page_budget": 1.5}, id="non-int-float"),
         pytest.param({"date_padding_days": "7"}, id="non-int-str"),
         pytest.param({"beam_width": True}, id="bool-not-int"),
+        pytest.param({"bridge_pair_budget": 0}, id="zero-pair-budget"),
         pytest.param({"unknown_knob": 4}, id="unknown-key"),
     ],
 )
@@ -1184,7 +1185,11 @@ def test_three_intent_hybrid_award_and_cash_sides(ready: Path) -> None:
     pairs = _node(graph, "pairs:hop")
     assert pairs["kind"] == "onward"  # a registered kind; the id carries the leg
     assert pairs["command"] == ["getaway", "shortlist", "onward", SLUG, "--leg", "hop"]
-    assert pairs["inputs"] == ["legs/outbound/shortlist.json", "legs/hop/sweep.json"]
+    assert pairs["inputs"] == [
+        "legs/outbound/shortlist.json",
+        "legs/hop/sweep.json",
+        "legs/return/shortlist.json",
+    ]
     assert pairs["outputs"] == ["legs/hop/onward.json"]
     bridge = _node(graph, "bridge:hop")
     assert bridge["kind"] == "bridge"
@@ -1202,7 +1207,7 @@ def test_three_intent_hybrid_award_and_cash_sides(ready: Path) -> None:
         "from": "legs/hop/shortlist.json",
         "field": "dest",
         "union": ["OKA"],
-        "pairs": "legs/hop/onward.json",
+        "bridge": "legs/hop/bridge.json",
         "override": None,
     }
     # expand reads every award shortlist plus the optional cash artifacts (absent hashes as absent)
@@ -1248,12 +1253,12 @@ def test_cash_hop_emits_no_sweep_and_return_chains_from_declared_dests(ready: Pa
     assert sweep_ret["endpoint_source"] == {
         "field": "dest",
         "union": ["OKA"],
-        "pairs": "legs/hop/onward.json",
+        "bridge": "legs/hop/bridge.json",
         "override": None,
     }
     # the cash hop prices NRT→OKA off the outbound shortlist; its pairs carry the chain source
     pairs = _node(graph, "pairs:hop")
-    assert pairs["inputs"] == ["legs/outbound/shortlist.json"]
+    assert pairs["inputs"] == ["legs/outbound/shortlist.json", "legs/return/shortlist.json"]
     assert pairs["endpoint_source"] == {
         "from": "legs/outbound/shortlist.json",
         "field": "dest",
@@ -1288,7 +1293,7 @@ def test_positioning_leg_compiles_no_award_sweep_and_onward_chains_from_cash_des
     assert sweep_on["endpoint_source"] == {
         "field": "dest",
         "union": ["LAX"],
-        "pairs": "legs/outbound/onward.json",
+        "bridge": "legs/outbound/bridge.json",
         "override": {"dests": ["NRT"]},
         "skip_sources": [{"union": ["SFO"]}],
     }
@@ -1417,25 +1422,25 @@ CASH_OPTIONAL_STAY = {
 }
 
 
-def test_cash_pre_boundary_skip_source_carries_its_pairs_and_stay(ready: Path) -> None:
+def test_cash_pre_boundary_skip_source_carries_its_bridge_and_stay(ready: Path) -> None:
     graph = _graph(CASH_OPTIONAL_STAY)
     pairs = _node(graph, "pairs:return")
-    assert pairs["endpoint_source"]["pairs"] == "legs/hub/onward.json"
+    assert pairs["endpoint_source"]["bridge"] == "legs/hub/bridge.json"
     assert pairs["endpoint_source"]["skip_sources"] == [
-        {"union": ["OKA"], "pairs": "legs/hop/onward.json", "stay_nights": {"min": 1, "max": 2}},
+        {"union": ["OKA"], "bridge": "legs/hop/bridge.json", "stay_nights": {"min": 1, "max": 2}},
         {
             "from": "legs/outbound/shortlist.json",
             "field": "dest",
             "union": ["NRT"],
-            "pairs": "legs/outbound/onward.json",
+            "bridge": "legs/outbound/bridge.json",
         },
     ]
     assert pairs["inputs"] == [
         "legs/return/sweep.json",
         "legs/outbound/shortlist.json",
-        "legs/hub/onward.json",
-        "legs/hop/onward.json",
-        "legs/outbound/onward.json",
+        "legs/hub/bridge.json",
+        "legs/hop/bridge.json",
+        "legs/outbound/bridge.json",
     ]
 
 
@@ -1927,7 +1932,7 @@ def test_cash_home_leg_anchors_next_leg_at_materialized_origins(ready: Path) -> 
     assert _node(graph, "sweep:second")["endpoint_source"] == {
         "field": "dest",
         "union": ["SFO"],
-        "pairs": "legs/home/onward.json",
+        "bridge": "legs/home/bridge.json",
         "override": {"dests": ["LHR"]},
     }
 

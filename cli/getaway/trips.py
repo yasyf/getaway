@@ -1424,8 +1424,8 @@ def _chain_source(
     ``from`` the prior leg's shortlist iff the prior leg has an award lane (award/either);
     ``union`` the prior leg's declared dests iff it has a cash lane (cash/either) — so an
     either-mode hop carries its cash-reachable dests forward and a leg after a pure-cash leg
-    anchors on that leg's declared dests rather than silently chaining past it — with ``pairs``
-    naming that cash lane's onward artifact, whose bridge pairs date the union departures.
+    anchors on that leg's declared dests rather than silently chaining past it — with ``bridge``
+    naming that cash lane's priced quotes, whose real arrivals date the union departures.
     """
     if prior_leg is None:
         return None
@@ -1437,7 +1437,7 @@ def _chain_source(
     source["field"] = "dest"
     source["union"] = _leg_declared_dests(prior_leg, home_origins) if prior_cash else []
     if prior_cash:
-        source["pairs"] = f"legs/{prior_leg['id']}/onward.json"
+        source["bridge"] = f"legs/{prior_leg['id']}/bridge.json"
     source["override"] = _leg_override(leg)
     return source
 
@@ -1452,9 +1452,9 @@ def _skip_contribution(
     contribution when it too is optional (folding consecutive optionals); the first leg contributes
     the trip's declared home origins. The leg's own explicit-origins override NEVER enters — those
     anchor only its own full-variant sweep and vanish with the leg (MAJOR-1). Each source also
-    carries the pre-boundary's ``stay_nights``, and its ``union`` the pre-boundary's ``pairs``
-    artifact, so both lanes bound the skip variant's departures off that boundary's candidates
-    plus its stay (MAJOR-2)."""
+    carries the pre-boundary's ``stay_nights``, and its ``union`` the pre-boundary's ``bridge``
+    quotes, so both lanes bound the skip variant's departures off that boundary's candidates plus
+    its stay (MAJOR-2)."""
     if endpoint_source is None:
         return [{"union": list(leg["origins"])}]
     own: dict = {}
@@ -1463,11 +1463,27 @@ def _skip_contribution(
         own["field"] = endpoint_source["field"]
     if endpoint_source.get("union"):
         own["union"] = list(endpoint_source["union"])
-        own["pairs"] = endpoint_source["pairs"]
+        own["bridge"] = endpoint_source["bridge"]
     if own and prior_leg is not None and "stay_nights" in prior_leg:
         own["stay_nights"] = prior_leg["stay_nights"]
     sources = [own] if own else []
     return sources + [dict(src) for src in endpoint_source.get("skip_sources", [])]
+
+
+def successor_shortlists(legs: list[dict], leg_id: str) -> list[str] | None:
+    """The award shortlists a leg's landings must continue into: the next leg's, plus the one past
+    it for every ``optional`` leg a skip variant drops. ``None`` when any such successor leaves from
+    anywhere — a cash or either leg (its own pairs depart every landing), a leg with explicit
+    ``origins``, or the journey ending here once every later leg is skipped."""
+    index = next(i for i, leg in enumerate(legs) if leg["id"] == leg_id)
+    names: list[str] = []
+    for leg in legs[index + 1 :]:
+        if leg["mode"] != "award" or "origins" in leg:
+            return None
+        names.append(f"legs/{leg['id']}/shortlist.json")
+        if not leg.get("optional"):
+            return names
+    return None
 
 
 def resolve_source_airports(slug: str, source: dict) -> set[str]:
@@ -1551,8 +1567,9 @@ def compile_graph(slug: str) -> dict:
         pairs_inputs: list[str] = []
         if endpoint_source is not None:
             for src in [endpoint_source, *endpoint_source.get("skip_sources", [])]:
-                if "pairs" in src and src["pairs"] not in pairs_inputs:
-                    pairs_inputs.append(src["pairs"])
+                if "bridge" in src and src["bridge"] not in pairs_inputs:
+                    pairs_inputs.append(src["bridge"])
+        pairs_inputs += successor_shortlists(legs, leg_id) or []
 
         leg_sweeps: list[str] = []
         if award:

@@ -442,16 +442,29 @@ onboarding, and in-flight v1 trips are discarded, not migrated.
 - The cash bridge no longer emits same-airport pairs (`AMS→AMS`),
   which Google Flights rejects; on the Geneva trip that was 47 of 704
   requests.
-- Cash bridge pairs date each gateway from one day before to two days
-  after the departures of the predecessor candidates reaching it,
-  shifted by any declared stay. Only hard bounds clamp them, the leg's
-  own `window` and `return_arrival_by`, as in the sweep lane; the trip
-  window stays a soft envelope, so a stay can carry a pair past its
-  end. Skip-source and union airports no longer price the whole padded
-  window; a cash predecessor's own `onward.json` pairs date its union
-  dests. Each leg's `onward.json` records the envelope pairs the bound
-  cut under `truncation.date_bound`. The Geneva trip drops from 657
-  pairs to 588.
+- Cash bridge pairs date each gateway from the arrivals of the
+  predecessor candidates reaching it. An award candidate lands between
+  its departure date and two days after, or a day earlier where the
+  destination's clock runs behind the origin's. A cash predecessor's
+  priced quotes land on their real `arrives_local` date and depart that
+  day or the next, so a cash leg's pairs wait on the prior cash leg's
+  `bridge.json`. A declared stay shifts either landing. Only hard
+  bounds clamp them, the leg's own `window` and `return_arrival_by`, as
+  in the sweep lane; the trip window stays a soft envelope, so a stay
+  can carry a pair past its end. Skip-source and union airports no
+  longer price the whole padded window. Each leg's `onward.json`
+  records the envelope pairs the bound cut under
+  `truncation.date_bound`, and drops dests that no award-only successor
+  leaves (swept to a terminal state, nothing shortlisted out of them)
+  under `truncation.no_successor`. The Geneva trip drops from 657 pairs
+  to 352.
+- Each leg keeps at most `plan.tuning.bridge_pair_budget` bridge pairs
+  (default 24) after the exact cuts. A gateway queues its pairs by the
+  cheapest predecessor candidate reaching it on that date, miles then
+  cash, and the budget draws round-robin across gateways so one busy
+  gateway cannot crowd out the rest. Each leg's `onward.json` records
+  the cut under `truncation.budget_cut`. The Geneva trip's four legs
+  drop from 352 pairs to 96.
 - A Google Flights HTTP 429 is a non-retryable `blocked` bridge
   failure, and three in a row stop that run's fli requests: every
   remaining pair goes to SerpApi when a key is on file, or is recorded

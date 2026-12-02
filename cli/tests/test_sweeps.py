@@ -1354,7 +1354,10 @@ def _re_setup(slug: str, plan: dict, empty: frozenset[str] = frozenset()) -> dic
         cands = (
             []
             if leg["id"] in empty
-            else [{"dest": dest, "date": RE_ARRIVALS[leg["id"]]} for dest in leg["dests"]]
+            else [
+                {"origin": "SFO", "dest": dest, "date": RE_ARRIVALS[leg["id"]], "mileage": 60000}
+                for dest in leg["dests"]
+            ]
         )
         trips.artifact_write(
             slug, f"legs/{leg['id']}/shortlist.json",
@@ -1377,7 +1380,7 @@ def _re_seed(slug: str, plan: dict, empty: frozenset[str] = frozenset()) -> dict
     return resolved
 
 
-def _re_gateway_dates(slug: str, plan: dict, cash_leg: str) -> dict[str, set[str]]:
+def _re_gateway_dates(slug: str, plan: dict, cash_leg: str) -> shortlist.Reach:
     """A cash leg's compiled pairs-node gateway dates from a seeded plan — the cash-lane analogue of
     :func:`_re_seed`'s sweep resolve, over identical seeded artifacts."""
     trip = _re_setup(slug, plan)
@@ -1464,9 +1467,9 @@ def test_removing_optional_leg_keeps_superset_cash_gateway_dates(
     prefs.init()
     full = _re_gateway_dates("2026-09-re-cash-full", RE_CASH, "onward")
     variant = _re_gateway_dates("2026-09-re-cash-variant", _re_variant(RE_CASH, {"hop"}), "onward")
-    assert variant["NRT"] == shortlist._dates_between("2026-09-13", "2026-09-26")
+    assert set(variant["NRT"]) == shortlist._dates_between("2026-09-14", "2026-09-26")
     assert max(variant["NRT"]) > "2026-09-14"
     for gateway, v_dates in variant.items():
-        assert v_dates <= full[gateway], (
-            f"{gateway}: full omits variant dates {sorted(v_dates - full.get(gateway, set()))}"
+        assert v_dates.keys() <= full[gateway].keys(), (
+            f"{gateway}: full omits variant dates {sorted(v_dates.keys() - full[gateway].keys())}"
         )

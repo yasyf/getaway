@@ -117,7 +117,7 @@ The leg-intent primitives:
 | `buckets` / `program_sweeps` | Sweep groupings on an award leg: named dest buckets, per-program region sweeps. |
 | `dests: {discover: {brief, max_airports}}` | Judgment picks the endpoints: a zero-quota scout node researches the brief, and its validated airports feed the leg's sweep beside anything declared. |
 | `window` | Per-leg date bounds; omitted windows derive from the prior leg's observed arrivals plus its stay. |
-| `plan.tuning` | Per-trip knob overrides — presentation limit, expansion budget per endpoint, beam width, sweep page budget, date padding — when the ask warrants wider or thriftier search than the defaults. |
+| `plan.tuning` | Per-trip knob overrides — presentation limit, expansion budget per endpoint, beam width, bridge pair budget, sweep page budget, date padding — when the ask warrants wider or thriftier search than the defaults. |
 | `legs/manual.json` | The escape hatch: declare explicit candidate chains by hand — availability ids plus cash quotes keyed by `gateway`, `onward_dest`, `date`, and `cabin` — and `expand` prices them through the same deterministic fit, cost, and miss lanes as composed journeys. |
 
 The downstream stages — sweep, shortlist, pairs/bridge, expand, assess, rank, stays, enhance — are à la carte primitives: `trip compile` derives which of them any shape needs, and each is a CLI command an agent can run alone (a lone `sweep run` answering "any J space to Tokyo in March?" is a legitimate use of this skill). The compiled graph is the default orchestration, not the only one.
