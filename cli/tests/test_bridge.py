@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from getaway import bridge, prefs, trips
+from getaway import airports, bridge, prefs, trips
 from getaway.paths import UsageError
 
 FROZEN = dt.datetime(2026, 9, 1, 12, 0, 0, tzinfo=dt.timezone.utc)  # 21:00 in JST
@@ -600,7 +600,7 @@ def test_unknown_gateway_code_crashes(getaway_home: Path) -> None:
         calls.append(date)
         return [fake_result(90.0)]
 
-    with pytest.raises(KeyError, match="ZZZ"):
+    with pytest.raises(airports.UnknownAirportError, match="ZZZ"):
         bridge.run(SLUG, "outbound", now=clock(), search=search)
     assert calls == []
 
