@@ -56,6 +56,11 @@ onboarding, and in-flight v1 trips are discarded, not migrated.
   An in-window row left out is counted under
   `truncation.in_window` by reason. The padded search and its widening
   never reach a date before today.
+- `getaway options` covers every stated date that has a row before
+  picking a second row on any date, and spreads programs within a date,
+  so a window no longer fills from its first day. Between otherwise tied
+  rows it prefers the airport listed earlier in `--origin` or `--dest`,
+  so the named city wins over a hub at the same price.
 - A `/trips` expansion that finds several itineraries at the same miles
   now keeps the one with the fewest segments, so a nonstop availability
   no longer expands to a connection.

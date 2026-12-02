@@ -1,8 +1,9 @@
 """The answer-first fast path (``getaway options``): one direction, one process, one key resolve.
 
 One padded ``/search`` over every origin and dest (all cabins, through the sweep path so each
-endpoint carries its honest search state), a pick in the preferred cabin or above diversified
-across program and date with the stated window's dates ahead of the padding, ``/trips``
+endpoint carries its honest search state), a pick in the preferred cabin or above that covers
+each of the stated window's dates before any date's second pick, spreads programs within a date,
+and puts the padding last, ``/trips``
 expansion of only the top picks (cache-first, through the journey expander), and a funding line
 per option from the transfer registry plus, when balances are on file, the afford position. The
 ordering is a retrieval ordering for a first look — in-window, then nonstop, then fewest
@@ -76,6 +77,8 @@ def _candidates(rows: list[Row], letter: str, party: int, hard_avoid: set[str]) 
                     "cabin": cabin["cabin"],
                     "date": row["Date"],
                     "source": row["Source"],
+                    "origin": row["Route"]["OriginAirport"],
+                    "dest": row["Route"]["DestinationAirport"],
                     "mileage": cabin["mileage_cost"],
                     "direct": cabin["direct"],
                     "updated_at": row["UpdatedAt"],
@@ -88,23 +91,40 @@ def _in_window(date: str, window: tuple[str, str]) -> bool:
     return window[0] <= date <= window[1]
 
 
-def _interleaved(candidates: list[Row]) -> list[Row]:
-    by_program: dict[str, dict[str, list[Row]]] = {}
+def _endpoint_rank(codes: list[str], airport: str) -> int:
+    return codes.index(airport) if airport in codes else len(codes)
+
+
+def _interleaved(candidates: list[Row], origins: list[str], dests: list[str]) -> list[Row]:
+    by_date: dict[str, dict[str, list[Row]]] = {}
     ordered = sorted(
-        candidates, key=lambda c: (not c["direct"], c["mileage"], c["date"], c["id"], c["cabin"])
+        candidates,
+        key=lambda c: (
+            not c["direct"],
+            c["mileage"],
+            _endpoint_rank(origins, c["origin"]),
+            _endpoint_rank(dests, c["dest"]),
+            c["date"],
+            c["id"],
+            c["cabin"],
+        ),
     )
     for cand in ordered:
-        by_program.setdefault(cand["source"], {}).setdefault(cand["date"], []).append(cand)
-    return _interleave(_interleave(by_date.values()) for by_date in by_program.values())
+        by_date.setdefault(cand["date"], {}).setdefault(cand["source"], []).append(cand)
+    return _interleave(_interleave(by_program.values()) for by_program in by_date.values())
 
 
-def _diversified(candidates: list[Row], window: tuple[str, str]) -> list[Row]:
-    """Every in-window candidate ahead of every padded one; within each, nonstop-then-cheapest
-    order interleaved so each program's best leads before any program's second pick, and within a
-    program each date's best leads before any date's second."""
+def _diversified(
+    candidates: list[Row], window: tuple[str, str], origins: list[str], dests: list[str]
+) -> list[Row]:
+    """Every in-window candidate ahead of every padded one. Within each, candidates order nonstop
+    first, then by miles, then by how early their origin and dest sit in the caller's lists (an
+    airport reached only through a region code ranks after every named one), and interleave so
+    each date's best leads before any date's second pick, and within a date each program's best
+    leads before any program's second."""
     inside = [cand for cand in candidates if _in_window(cand["date"], window)]
     padded = [cand for cand in candidates if not _in_window(cand["date"], window)]
-    return _interleaved(inside) + _interleaved(padded)
+    return _interleaved(inside, origins, dests) + _interleaved(padded, origins, dests)
 
 
 def _funding(program: str, miles_needed: int, prefs_doc: dict, balances_known: bool) -> Row:
@@ -394,7 +414,9 @@ def options(
         for entry in prefs_doc.get("avoid_airlines", [])
         if entry["strength"] == "hard"
     }
-    ordered = _diversified(_candidates(swept["rows"], letter, party, hard_avoid), window)
+    ordered = _diversified(
+        _candidates(swept["rows"], letter, party, hard_avoid), window, origins, dests
+    )
     picked, expansion, in_window = _expand(expander, ordered, top, party, window)
     balances_known = prefs.configured()
     for rank, option in enumerate(picked, start=1):
@@ -487,12 +509,14 @@ def options_cmd(
     """One direction's award options in one call: search, pick, expand, fund.
 
     Searches every origin and dest over the window padded by --pad days, never before today, picks
-    up to --top rows in --cabin or above (the window's dates first, padded dates filling the rest,
-    diversified across program and date, nonstop first, then miles, with same-currency taxes
-    breaking a tie inside the mileage band), expands each to its real itinerary, and attaches the
-    transfer paths that fund it. An in-window row left out is counted under truncation. The order
-    is a retrieval ordering for a first look, not the rank lanes. Exits 1 after printing the
-    document when the quota floor stopped the search or an expansion.
+    up to --top rows in --cabin or above (every window date with a row before any date's second
+    pick, programs spread within a date, padded dates filling the rest; each pick nonstop first,
+    then miles, then the earlier-listed --origin and --dest), expands each to its real itinerary,
+    and attaches the transfer paths that fund it. Options print in-window first, then fewest
+    connections, then miles, with same-currency taxes breaking a tie inside the mileage band. An
+    in-window row left out is counted under truncation. The order is a retrieval ordering for a
+    first look, not the rank lanes. Exits 1 after printing the document when the quota floor
+    stopped the search or an expansion.
     """
     doc = options(
         origins,

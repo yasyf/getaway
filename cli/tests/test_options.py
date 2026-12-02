@@ -13,7 +13,7 @@ from getaway.constants import EXIT_NEGATIVE, EXIT_OK, EXIT_USAGE
 
 SEARCH_URL = f"{seats.BASE_URL}/search"
 TRIPS_URL = f"{seats.BASE_URL}/trips"
-D1, D2 = "2026-09-04", "2026-09-05"
+D1, D2, D3 = "2026-09-04", "2026-09-05", "2026-09-06"
 BOOKING_LINKS = [{"label": "Book", "link": "https://example.test/book", "primary": True}]
 ROWS = [
     api_row(
@@ -157,18 +157,103 @@ def test_candidates_filter_cabin_seats_and_hard_avoids(cabins: dict, expected: l
     assert [cand["cabin"] for cand in picked] == expected
 
 
+def j_row(
+    row_id: str, origin: str, dest: str, date: str, program: str, miles: int, direct: bool
+) -> dict:
+    return api_row(
+        row_id,
+        origin,
+        dest,
+        date,
+        program,
+        {"J": {"mileage": str(miles), "seats": 9, "direct": direct}},
+    )
+
+
+SPREAD_ROWS = [
+    j_row("ac-d1", "ZRH", "SFO", D1, "aeroplan", 75000, True),
+    j_row("lh-d1", "ZRH", "SFO", D1, "lufthansa", 62500, True),
+    j_row("ua-d1", "ZRH", "SFO", D1, "united", 88000, True),
+    j_row("ac-d2", "ZRH", "SFO", D2, "aeroplan", 75000, True),
+    j_row("lh-d2", "ZRH", "SFO", D2, "lufthansa", 75875, True),
+    j_row("lh-d3", "ZRH", "SFO", D3, "lufthansa", 62500, False),
+    j_row("ua-d3-hub", "ZRH", "SFO", D3, "united", 88000, False),
+    j_row("ua-d3-named", "GVA", "SFO", D3, "united", 88000, False),
+]
+
+
 @pytest.mark.parametrize(
-    ("window", "expected"),
+    ("rows", "window", "origins", "dests", "expected"),
     [
-        pytest.param((D1, D2), ["ua1", "ac1", "lh1", "ua2"], id="whole-window"),
-        pytest.param((D2, D2), ["ua2", "ua1", "ac1", "lh1"], id="window-dates-lead-padding"),
+        pytest.param(
+            ROWS,
+            (D1, D2),
+            ["SFO"],
+            ["ZRH", "GVA"],
+            ["ua1", "ua2", "ac1", "lh1"],
+            id="each-date-before-a-second-pick",
+        ),
+        pytest.param(
+            ROWS,
+            (D2, D2),
+            ["SFO"],
+            ["ZRH", "GVA"],
+            ["ua2", "ua1", "ac1", "lh1"],
+            id="window-dates-lead-padding",
+        ),
+        pytest.param(
+            SPREAD_ROWS,
+            (D1, D3),
+            ["GVA", "ZRH"],
+            ["SFO"],
+            ["lh-d1", "ac-d2", "lh-d3", "ac-d1", "lh-d2", "ua-d3-named", "ua-d1", "ua-d3-hub"],
+            id="dates-then-programs-then-named-origin",
+        ),
+        pytest.param(
+            [
+                j_row("a-zrh", "SFO", "ZRH", D1, "united", 60000, True),
+                j_row("b-gva", "SFO", "GVA", D1, "united", 60000, True),
+            ],
+            (D1, D1),
+            ["SFO"],
+            ["GVA", "ZRH"],
+            ["b-gva", "a-zrh"],
+            id="named-dest-wins-a-tie",
+        ),
+        pytest.param(
+            [
+                j_row("a-bsl", "SFO", "BSL", D1, "united", 60000, True),
+                j_row("b-zrh", "SFO", "ZRH", D1, "united", 60000, True),
+            ],
+            (D1, D1),
+            ["SFO"],
+            ["GVA", "ZRH"],
+            ["b-zrh", "a-bsl"],
+            id="unlisted-airport-ranks-after-named",
+        ),
+        pytest.param(
+            [
+                j_row("a-zrh", "SFO", "ZRH", D1, "united", 60000, True),
+                j_row("b-gva", "SFO", "GVA", D1, "united", 60000, False),
+            ],
+            (D1, D1),
+            ["SFO"],
+            ["GVA", "ZRH"],
+            ["a-zrh", "b-gva"],
+            id="nonstop-beats-named-dest",
+        ),
     ],
 )
-def test_diversified_leads_with_each_programs_best_before_second_dates(
-    window: tuple[str, str], expected: list[str]
+def test_diversified_covers_dates_then_programs_then_named_endpoints(
+    rows: list[dict],
+    window: tuple[str, str],
+    origins: list[str],
+    dests: list[str],
+    expected: list[str],
 ) -> None:
-    candidates = options._candidates(ROWS, "J", party=1, hard_avoid=set())
-    assert [cand["id"] for cand in options._diversified(candidates, window)] == expected
+    candidates = options._candidates(rows, "J", party=1, hard_avoid=set())
+    ordered = options._diversified(candidates, window, origins, dests)
+    assert [cand["id"] for cand in ordered] == expected
 
 
 @respx.mock
@@ -181,7 +266,7 @@ def test_options_expand_top_picks_and_rank_nonstop_first(
     mock_trip("lh1", trip_payload(55000, LH_SEGMENTS, remaining=0))
     untouched = mock_trip("ua2", trip_payload(60000, NONSTOP))
     doc = options.options(
-        ["SFO"], ["ZRH", "GVA"], D1, D2, "business", top=3, pad=1, now=frozen_clock
+        ["SFO"], ["ZRH", "GVA"], D1, D1, "business", top=3, pad=1, now=frozen_clock
     )
     assert [opt["id"] for opt in doc["options"]] == ["ua1", "ac1", "lh1"]
     assert [opt["rank"] for opt in doc["options"]] == [1, 2, 3]
@@ -329,7 +414,7 @@ def test_options_calendar_covers_padded_window_with_nonstop_alternative(
                 "aeroplan": {"miles": 70000, "direct": True, "seats": 2, "route": "SFO-ZRH"}
             },
         },
-        {"date": "2026-09-06", "in_window": False, "programs": {}},
+        {"date": D3, "in_window": False, "programs": {}},
         {
             "date": "2026-09-07",
             "in_window": False,
@@ -564,7 +649,7 @@ WINDOW_ROWS = [
         "lh-pad",
         "SFO",
         "ZRH",
-        "2026-09-06",
+        D3,
         "lufthansa",
         {"J": {"mileage": "78967", "seats": 6, "direct": True}},
     ),
@@ -572,7 +657,7 @@ WINDOW_ROWS = [
         "ua-pad",
         "SFO",
         "ZRH",
-        "2026-09-06",
+        D3,
         "united",
         {"J": {"mileage": "88000", "seats": 9, "direct": True}},
     ),
