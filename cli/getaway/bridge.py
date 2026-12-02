@@ -1,7 +1,7 @@
 """Cash-leg pricing for hybrid positioning hops (``getaway bridge <slug>``).
 
 Prices each onward cash hop (gateway -> onward_dest, on the gateway-arrival date) through fli's
-library API (Google Flights). Three hardenings from recorded papercuts are codified here:
+library API (Google Flights). Four hardenings from recorded papercuts are codified here:
 
 * **OKA Airport-enum alias.** ``fli.models.Airport`` keys members by IATA code but values them by
   airport name; OKA (Naha, Okinawa) shares the value "Naha Airport" with NAH (Tahuna, Indonesia),
@@ -14,6 +14,11 @@ library API (Google Flights). Three hardenings from recorded papercuts are codif
   gateway's local day is a non-retryable ``failed`` state, never a priced quote.
 * **Zero is a failure, not "no fare".** Zero results for a viable route surface as
   ``failed{retryability}`` — never as a "no cash fare" quote we can't actually stand behind.
+* **429 is a block, not a retry.** Google answers a flagged client with HTTP 429 (behind its
+  /sorry CAPTCHA), which fli surfaces as ``SearchHTTPError``. That pair is a non-retryable
+  ``blocked`` state, and after three consecutive 429s the run stops asking fli: every remaining
+  pair is ``blocked`` unless SerpApi, when a key is on file, prices it. Any other fli response
+  resets the streak.
 
 Spends no seats.aero quota. The cabin a cash leg is quoted in is the planner's per-leg call,
 recorded as the leg's ``cabin``: one cabin, or a list whose cabins compete as distinct quotes. Each
@@ -40,6 +45,8 @@ Row = dict[str, Any]
 _ALIAS_FROM = "NAH"
 _ALIAS_TO = "OKA"
 _TOP_N = 5
+_HTTP_TOO_MANY_REQUESTS = 429
+_FLI_STOP_AFTER_BLOCKED = 3
 _SEAT_TYPES = {
     "economy": "ECONOMY",
     "premium": "PREMIUM_ECONOMY",
@@ -55,6 +62,7 @@ class _SearchOutcome:
     results: list | None
     source: str
     failure_detail: str | None = None
+    blocked: bool = False
 
 
 def _rewrite_alias(obj: Any) -> Any:
@@ -118,24 +126,48 @@ def _priced(results: list | None) -> list:
     return [result for result in (results or []) if result.price is not None]
 
 
-def _search_with_fallback(origin: str, dest: str, date: str, cabin: str) -> _SearchOutcome:
-    try:
-        results = _search_flights(origin, dest, date, cabin)
-    except Exception as err:
-        fli_error = err
-    else:
-        if _priced(results):
-            return _SearchOutcome(results, "fli")
-        fli_error = None
-
+def _fallback(
+    origin: str, dest: str, date: str, cabin: str, fli_failure: str, blocked: bool
+) -> _SearchOutcome:
     api_key = serp.resolve_api_key_if_available()
     if api_key is None:
-        reason = f"search error: {fli_error}" if fli_error is not None else "no results returned"
-        return _SearchOutcome(None, "fli", f"{reason}; fallback: no serpapi key")
+        return _SearchOutcome(None, "fli", f"{fli_failure}; fallback: no serpapi key", blocked)
     return _SearchOutcome(
         serp.search(origin, dest, date, cabin, api_key=api_key),
         "serpapi",
     )
+
+
+class _FallbackSearch:
+    def __init__(self) -> None:
+        self.blocked_streak = 0
+
+    def __call__(self, origin: str, dest: str, date: str, cabin: str) -> _SearchOutcome:
+        from fli.search import SearchHTTPError
+
+        if self.blocked_streak >= _FLI_STOP_AFTER_BLOCKED:
+            skipped = (
+                f"blocked: fli skipped after {_FLI_STOP_AFTER_BLOCKED} consecutive "
+                f"HTTP {_HTTP_TOO_MANY_REQUESTS} responses"
+            )
+            return _fallback(origin, dest, date, cabin, skipped, blocked=True)
+        try:
+            results = _search_flights(origin, dest, date, cabin)
+        except Exception as err:
+            blocked = (
+                isinstance(err, SearchHTTPError) and err.status_code == _HTTP_TOO_MANY_REQUESTS
+            )
+            self.blocked_streak = self.blocked_streak + 1 if blocked else 0
+            reason = (
+                f"blocked: fli HTTP {_HTTP_TOO_MANY_REQUESTS} from Google Flights"
+                if blocked
+                else f"search error: {err}"
+            )
+            return _fallback(origin, dest, date, cabin, reason, blocked)
+        self.blocked_streak = 0
+        if _priced(results):
+            return _SearchOutcome(results, "fli")
+        return _fallback(origin, dest, date, cabin, "no results returned", blocked=False)
 
 
 def _local(value: dt.datetime) -> str:
@@ -190,10 +222,10 @@ def _price_pair(pair: Row, cabin: str, now: Callable[[], dt.datetime], search: C
         # A viable positioning route with zero priced results reads as a failure to verify, never
         # as a confirmed absence of cash fares.
         return {
-            "state": "failed",
+            "state": "blocked" if outcome.blocked else "failed",
             **base,
             "reason": outcome.failure_detail or "no results returned",
-            "retryable": True,
+            "retryable": not outcome.blocked,
         }
     quote = _quote(gateway, dest, date, cabin, priced[0], outcome.source)
     return {"state": "quoted", "quote": quote}
@@ -209,8 +241,9 @@ def run(
     slug: str,
     leg: str,
     now: Callable[[], dt.datetime] = utcnow,
-    search: Callable = _search_with_fallback,
+    search: Callable | None = None,
 ) -> dict:
+    search = search or _FallbackSearch()
     trip = trips.show(slug)
     prefs_doc = prefs.show()
     node_id = f"bridge:{leg}"

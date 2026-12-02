@@ -7,6 +7,7 @@ from getaway import prefs
 _OP_PREFIX = "op://"
 _KEY_RE = re.compile(r"[!-~]+")
 _KEYCHAIN_ITEM_NOT_FOUND = 44
+_UNQUOTABLE_REF_CHARS = frozenset('"\\\n')
 
 
 class AuthError(Exception):
@@ -88,6 +89,11 @@ def resolve(env_var: str, prefs_key: str, service: str) -> str:
         raise AuthError(f"no {service} API key: set {env_var} or a preferences {prefs_key}")
     if not ref.startswith(_OP_PREFIX):
         raise AuthError(f"preferences {prefs_key} must be a 1Password op:// reference")
+    if _UNQUOTABLE_REF_CHARS.intersection(ref):
+        raise AuthError(
+            "the 1Password reference contains a double quote, backslash, or newline, "
+            "which the macOS Keychain cache cannot quote"
+        )
     cached = _keychain_read(env_var, ref)
     if cached is not None:
         return validate(cached, service)

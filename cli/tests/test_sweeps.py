@@ -1312,8 +1312,8 @@ RE_EMPTYHOP = {  # (f) a stay-carrying optional with an EMPTY shortlist: observe
         {"id": "return", "dests": "$origins", "mode": "award"},
     ]
 }
-RE_CASH = {  # (g) a cash onward after an optional leg: the cash lane must price the skip variant's
-    "legs": [  # stay-shifted gateway dates beyond the trip-window end, not the raw trip window.
+RE_CASH = {
+    "legs": [
         {"id": "ob", "origins": ["SFO"], "dests": ["NRT"], "mode": "award",
          "stay_nights": {"min": 2, "max": 12}},
         {"id": "hop", "dests": ["OKA"], "mode": "award", "optional": True},
@@ -1460,14 +1460,12 @@ def test_removing_optional_legs_keeps_superset_sweep_coverage(
 def test_removing_optional_leg_keeps_superset_cash_gateway_dates(
     getaway_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # R-E (g): a cash onward's compiled gateway dates in the full plan are a SUPERSET, per shared
-    # gateway, of the variant's — the skip variant's stay-shifted NRT dates (past the window end).
     monkeypatch.setenv("SEATS_AERO_API_KEY", "testkey")
     prefs.init()
     full = _re_gateway_dates("2026-09-re-cash-full", RE_CASH, "onward")
     variant = _re_gateway_dates("2026-09-re-cash-variant", _re_variant(RE_CASH, {"hop"}), "onward")
-    assert variant["NRT"] == shortlist._dates_between("2026-09-14", "2026-09-24")  # 09-12 + {2..12}
-    assert max(variant["NRT"]) > "2026-09-14"  # the skip dates truly overrun the raw trip window
+    assert variant["NRT"] == shortlist._dates_between("2026-09-13", "2026-09-26")
+    assert max(variant["NRT"]) > "2026-09-14"
     for gateway, v_dates in variant.items():
         assert v_dates <= full[gateway], (
             f"{gateway}: full omits variant dates {sorted(v_dates - full.get(gateway, set()))}"

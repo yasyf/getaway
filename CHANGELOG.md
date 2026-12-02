@@ -425,6 +425,23 @@ onboarding, and in-flight v1 trips are discarded, not migrated.
 - The cash bridge no longer emits same-airport pairs (`AMS→AMS`),
   which Google Flights rejects; on the Geneva trip that was 47 of 704
   requests.
+- Cash bridge pairs date each gateway from one day before to two days
+  after the departures of the predecessor candidates reaching it,
+  shifted by any declared stay. Only hard bounds clamp them, the leg's
+  own `window` and `return_arrival_by`, as in the sweep lane; the trip
+  window stays a soft envelope, so a stay can carry a pair past its
+  end. Skip-source and union airports no longer price the whole padded
+  window; a cash predecessor's own `onward.json` pairs date its union
+  dests. Each leg's `onward.json` records the envelope pairs the bound
+  cut under `truncation.date_bound`. The Geneva trip drops from 657
+  pairs to 588.
+- A Google Flights HTTP 429 is a non-retryable `blocked` bridge
+  failure, and three in a row stop that run's fli requests: every
+  remaining pair goes to SerpApi when a key is on file, or is recorded
+  `blocked`.
+- A 1Password reference containing a double quote, backslash or
+  newline fails before any Keychain read or `op read`, instead of being
+  spliced into the `security` command line.
 - The trip walker reports a crashed `expand run` or `sweep run` as
   `failed` with its stderr tail. Only the CLI's own `seats.aero quota
   floor`/`unknown` stderr line on exit 1 counts as `not_run`/

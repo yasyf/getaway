@@ -1202,6 +1202,7 @@ def test_three_intent_hybrid_award_and_cash_sides(ready: Path) -> None:
         "from": "legs/hop/shortlist.json",
         "field": "dest",
         "union": ["OKA"],
+        "pairs": "legs/hop/onward.json",
         "override": None,
     }
     # expand reads every award shortlist plus the optional cash artifacts (absent hashes as absent)
@@ -1247,6 +1248,7 @@ def test_cash_hop_emits_no_sweep_and_return_chains_from_declared_dests(ready: Pa
     assert sweep_ret["endpoint_source"] == {
         "field": "dest",
         "union": ["OKA"],
+        "pairs": "legs/hop/onward.json",
         "override": None,
     }
     # the cash hop prices NRT→OKA off the outbound shortlist; its pairs carry the chain source
@@ -1286,6 +1288,7 @@ def test_positioning_leg_compiles_no_award_sweep_and_onward_chains_from_cash_des
     assert sweep_on["endpoint_source"] == {
         "field": "dest",
         "union": ["LAX"],
+        "pairs": "legs/outbound/onward.json",
         "override": {"dests": ["NRT"]},
         "skip_sources": [{"union": ["SFO"]}],
     }
@@ -1395,6 +1398,44 @@ def test_optional_leg_skip_source_carries_the_pre_boundary_stay(ready: Path) -> 
             "field": "dest",
             "stay_nights": {"min": 2, "max": 6},
         }
+    ]
+
+
+CASH_OPTIONAL_STAY = {
+    "legs": [
+        {"origins": ["SFO"], "dests": ["NRT"], "mode": "either"},
+        {
+            "id": "hop",
+            "mode": "cash",
+            "optional": True,
+            "dests": ["OKA"],
+            "stay_nights": {"min": 1, "max": 2},
+        },
+        {"id": "hub", "mode": "cash", "optional": True, "dests": ["KIX"]},
+        {"id": "return", "mode": "either", "dests": "$origins"},
+    ]
+}
+
+
+def test_cash_pre_boundary_skip_source_carries_its_pairs_and_stay(ready: Path) -> None:
+    graph = _graph(CASH_OPTIONAL_STAY)
+    pairs = _node(graph, "pairs:return")
+    assert pairs["endpoint_source"]["pairs"] == "legs/hub/onward.json"
+    assert pairs["endpoint_source"]["skip_sources"] == [
+        {"union": ["OKA"], "pairs": "legs/hop/onward.json", "stay_nights": {"min": 1, "max": 2}},
+        {
+            "from": "legs/outbound/shortlist.json",
+            "field": "dest",
+            "union": ["NRT"],
+            "pairs": "legs/outbound/onward.json",
+        },
+    ]
+    assert pairs["inputs"] == [
+        "legs/return/sweep.json",
+        "legs/outbound/shortlist.json",
+        "legs/hub/onward.json",
+        "legs/hop/onward.json",
+        "legs/outbound/onward.json",
     ]
 
 
@@ -1886,6 +1927,7 @@ def test_cash_home_leg_anchors_next_leg_at_materialized_origins(ready: Path) -> 
     assert _node(graph, "sweep:second")["endpoint_source"] == {
         "field": "dest",
         "union": ["SFO"],
+        "pairs": "legs/home/onward.json",
         "override": {"dests": ["LHR"]},
     }
 

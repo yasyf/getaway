@@ -16,6 +16,7 @@ from getaway.paths import UsageError, cache_db, emit, map_errors, utcnow
 from getaway.store import NoData, connect
 
 DAY_TOKENS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+ARRIVAL_OFFSET_DAYS = {"min": -1, "max": 2}
 
 Row = dict[str, Any]
 
@@ -277,69 +278,104 @@ def _dates_between(start: str, end: str) -> set[str]:
 
 def _window_dates(trip: dict, leg: dict) -> set[str]:
     """Every date in the leg's own window (its absolute ``window`` or the trip window) — the
-    candidate departure dates for a gateway with no observed predecessor arrival: a first-position
-    cash leg, or a concrete airport carried forward from a prior cash leg."""
+    window side a shortlist candidate's date falls on (:func:`_cohort_select`)."""
     window = leg["window"] if "window" in leg else trip["window"]
     return _dates_between(window["start"], window["end"])
+
+
+def _hard_bounds(trip: dict, leg: dict) -> tuple[str | None, str | None]:
+    """The hard inclusive bounds a chained bridge pair date clamps to, as in
+    :func:`sweeps._leg_window`: the leg's absolute ``window`` and, on a leg flying to ``$origins``,
+    the ``return_arrival_by`` cap. The trip window is a soft envelope and never clamps; ``None`` is
+    an open side."""
+    start, end = (leg["window"]["start"], leg["window"]["end"]) if "window" in leg else (None, None)
+    return_cap = trip["plan"].get("constraints", {}).get("return_arrival_by")
+    if return_cap and leg.get("dests") == trips.ORIGINS_MARKER:
+        cap = return_cap["latest_local_date"]
+        end = cap if end is None else min(end, cap)
+    return start, end
+
+
+def _landing_departures(slug: str, source: dict) -> dict[str, set[str]]:
+    """A chain or skip source's landing airports keyed to the departure dates of the predecessor
+    candidates reaching them: its ``from`` shortlist rows on their ``field`` landing and its cash
+    predecessor's bridge pairs (``pairs``) on their onward dest. Every carried ``union`` airport
+    resolves, departure-less when that predecessor priced no pair to it; an absent ``pairs``
+    artifact is a predecessor whose own gateways resolved empty."""
+    departures: dict[str, set[str]] = {airport: set() for airport in source.get("union", [])}
+    if "from" in source:
+        for cand in json.loads(trips.artifact_read(slug, source["from"]))["candidates"]:
+            departures.setdefault(cand[source["field"]], set()).add(cand["date"])
+    if "pairs" in source and trips._artifact_path(slug, source["pairs"]).exists():
+        for pair in json.loads(trips.artifact_read(slug, source["pairs"]))["bridge_pairs"]:
+            departures.setdefault(pair["onward_dest"], set()).add(pair["date"])
+    return departures
+
+
+def _successor_dates(
+    departures: set[str], stay: dict | None, bounds: tuple[str | None, str | None]
+) -> set[str]:
+    """The dates a successor can depart after predecessor departures: each lands within
+    ``ARRIVAL_OFFSET_DAYS`` of its departure date (an eastbound dateline crossing lands the day
+    before, an overnight connection up to two days after), a declared stay pushes that landing
+    ``[min .. max]`` nights on, and the result clamps to the leg's :func:`_hard_bounds`."""
+    from getaway.sweeps import _stay_shift
+
+    start, end = bounds
+    return {
+        date
+        for date in _stay_shift(_stay_shift(departures, ARRIVAL_OFFSET_DAYS), stay)
+        if (start is None or date >= start) and (end is None or date <= end)
+    }
 
 
 def _gateway_dates(
     slug: str, node: dict, leg: dict, trip: dict, predecessor: dict | None
 ) -> dict[str, set[str]]:
-    """A cash/either leg's departure gateways keyed to their candidate departure dates.
+    """A cash/either leg's departure gateways keyed to their candidate departure dates, each bounded
+    off the predecessor candidates that reach it (:func:`_successor_dates`) inside the leg's
+    :func:`_hard_bounds`; a gateway with no predecessor departs across the leg's
+    :func:`_window_dates`.
 
     Gateways resolve in one fixed order from the compiled pairs node's ``endpoint_source``:
 
-    1. explicit ``override`` origins REPLACE the chain — exactly that list over the leg's own window
-       (an open jaw departs where the chain didn't land);
-    2. a chained award predecessor (``from``) yields its shortlist's reached endpoints on their
-       observed arrival dates (stay-shifted when the predecessor marks a stop), unioned with any
-       carried cash-reachable dests (``union``) departing across the leg's own window;
-    3. ``union`` alone — a pure-cash/either predecessor with no shortlist rows — departs those dests
-       over the leg's window;
+    1. explicit ``override`` origins REPLACE the chain — each departs off every predecessor
+       candidate, whatever it reached (an open jaw departs where the chain didn't land);
+    2. the chain's ``from`` shortlist landings and carried cash-reachable ``union`` dests depart off
+       the candidates reaching them, stay-shifted when the predecessor marks a stop;
+    3. each skip source resolves the same way off its pre-boundary's candidates and stay, save the
+       home union of a skip run reaching leg 0, whose variant opens on this leg over its window;
     4. no ``endpoint_source`` (a first-position cash leg) departs its own materialized origins over
        that window.
 
-    An empty chained resolution is a data condition raised loud — bridge prices nothing on no
-    gateways — mirroring the sweep lane's empty-gateway guard."""
-    from getaway.sweeps import _skip_source_window, _stay_shift
-
+    A gateway the bound leaves no date keeps an empty set. An empty chained resolution is a data
+    condition raised loud — bridge prices nothing on no gateways — mirroring the sweep lane's
+    empty-gateway guard."""
     endpoint_source = node["endpoint_source"]
+    window = _window_dates(trip, leg)
+    if endpoint_source is None:
+        return {airport: set(window) for airport in leg["origins"]}
+    bounds = _hard_bounds(trip, leg)
     stay = predecessor.get("stay_nights") if predecessor is not None else None
-    dates: dict[str, set[str]] = {}
-    if endpoint_source is not None:
-        override = endpoint_source.get("override") or {}
-        if override.get("origins"):  # open jaw: override REPLACES the chain, departs the leg window
-            window = _window_dates(trip, leg)
-            return {airport: set(window) for airport in override["origins"]}
-        if "from" in endpoint_source:
-            prior = json.loads(trips.artifact_read(slug, endpoint_source["from"]))
-            for cand in prior["candidates"]:
-                dates.setdefault(cand[endpoint_source["field"]], set()).update(
-                    _stay_shift({cand["date"]}, stay)
-                )
-        union = endpoint_source.get("union", [])
-        if union:
-            window = _window_dates(trip, leg)
-            for airport in union:
-                dates.setdefault(airport, set()).update(window)
-        # Each skip source resolves like the own chain source above: from-arrivals stay-shifted over
-        # the SHARED sweep-lane window (_skip_source_window), union dests over the leg's own window.
-        for src in endpoint_source.get("skip_sources", []):  # optional-run skip transparency (R-A)
-            if "from" in src:
-                span = _dates_between(*_skip_source_window(slug, trip, src))
-                prior = json.loads(trips.artifact_read(slug, src["from"]))
-                for cand in prior["candidates"]:
-                    dates.setdefault(cand[src["field"]], set()).update(span)
-            for airport in src.get("union", []):
-                dates.setdefault(airport, set()).update(_window_dates(trip, leg))
-        if not dates:
-            source = endpoint_source.get("from") or "carried union"
-            raise NoData(f"cash pairs {node['id']!r} in {slug!r} has no gateways: {source} empty")
-        return dates
-    window = _window_dates(trip, leg)  # first-position cash leg: its own materialized origins
-    for airport in leg["origins"]:
-        dates.setdefault(airport, set()).update(window)
+    chain = _landing_departures(slug, endpoint_source)
+    override = endpoint_source.get("override") or {}
+    if override.get("origins"):
+        anchor = _successor_dates(set().union(*chain.values()), stay, bounds)
+        return {airport: set(anchor) for airport in override["origins"]}
+    dates = {airport: _successor_dates(days, stay, bounds) for airport, days in chain.items()}
+    for src in endpoint_source.get("skip_sources", []):
+        if "from" in src or "pairs" in src:
+            reached = {
+                airport: _successor_dates(days, src.get("stay_nights"), bounds)
+                for airport, days in _landing_departures(slug, src).items()
+            }
+        else:
+            reached = {airport: set(window) for airport in src["union"]}
+        for airport, days in reached.items():
+            dates.setdefault(airport, set()).update(days)
+    if not dates:
+        source = endpoint_source.get("from") or "carried union"
+        raise NoData(f"cash pairs {node['id']!r} in {slug!r} has no gateways: {source} empty")
     return dates
 
 
@@ -366,10 +402,10 @@ def onward_minima(
         for row in store.query_availability(trip_slug=slug, labels=labels):
             if not row["available"]:
                 continue
-            if row["origin"] not in gateway_dates or row["dest"] not in onward_dests:
+            if not gateway_dates.get(row["origin"]) or row["dest"] not in onward_dests:
                 continue
             if row["date"] < min(gateway_dates[row["origin"]]):
-                continue  # structural: departs before the earliest feasible gateway arrival
+                continue
             airlines = _airlines(row)
             if airlines and all(a in hard for a in airlines):
                 continue
@@ -390,8 +426,6 @@ def onward_minima(
                     "direct": row["direct"],
                 }
 
-    # Cross the reached gateways with the leg's onward dests on each gateway's arrival dates: the
-    # cash lane prices every reachable pair, never gated on award availability (which double-gates).
     pair_keys = sorted(
         {
             (gateway, dest, date)
@@ -402,7 +436,26 @@ def onward_minima(
         }
     )
     bridge_pairs = [{"gateway": g, "onward_dest": d, "date": date} for g, d, date in pair_keys]
-    doc = {"minima": list(minima.values()), "bridge_pairs": bridge_pairs}
+    envelope = _window_dates(trip, leg_intent)
+    considered = len(
+        set(pair_keys)
+        | {
+            (gateway, dest, date)
+            for gateway in gateway_dates
+            for dest in onward_dests
+            if dest != gateway
+            for date in envelope
+        }
+    )
+    truncation: dict = {}
+    if len(bridge_pairs) < considered:
+        truncation["date_bound"] = {
+            "offset_days": ARRIVAL_OFFSET_DAYS,
+            "envelope": {"start": min(envelope), "end": max(envelope)},
+            "considered": considered,
+            "kept": len(bridge_pairs),
+        }
+    doc = {"minima": list(minima.values()), "bridge_pairs": bridge_pairs, "truncation": truncation}
     trips.artifact_write(slug, node["outputs"][0], json.dumps(doc, separators=(",", ":")))
     trips.phase_done(slug, node["id"], inputs_fp=inputs_fp, now=now)
     return doc

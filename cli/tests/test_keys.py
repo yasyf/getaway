@@ -234,6 +234,30 @@ def test_keychain_failure_raises_without_leaking(
     assert "example_resolved_secret" not in rendered
 
 
+@pytest.mark.parametrize(
+    "ref",
+    [
+        'op://Vault/exa"mple/credential',
+        "op://Vault/exa\\mple/credential",
+        "op://Vault/exa\nmple/credential",
+    ],
+    ids=["double-quote", "backslash", "newline"],
+)
+def test_unquotable_ref_fails_before_any_keychain_or_op_call(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain, ref: str
+) -> None:
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    _write_prefs_ref(ref)
+    with pytest.raises(AuthError) as excinfo:
+        _resolve()
+    assert str(excinfo.value) == (
+        "the 1Password reference contains a double quote, backslash, or newline, "
+        "which the macOS Keychain cache cannot quote"
+    )
+    assert ref not in _rendered(excinfo.value)
+    assert keychain.calls == []
+
+
 def test_cached_malformed_key_rejected_without_leaking(
     getaway_home: Path, monkeypatch: pytest.MonkeyPatch, keychain: FakeKeychain
 ) -> None:

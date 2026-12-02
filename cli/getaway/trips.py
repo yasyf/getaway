@@ -940,7 +940,7 @@ def _validate_shortlist_artifact(doc: object, name: str) -> None:
 
 
 def _validate_onward_artifact(doc: object, name: str) -> None:
-    require_keys(doc, {"minima", "bridge_pairs"}, name)
+    require_keys(doc, {"minima", "bridge_pairs"}, name, optional=frozenset({"truncation"}))
 
 
 def _validate_expand_artifact(doc: object, name: str) -> None:
@@ -1424,7 +1424,8 @@ def _chain_source(
     ``from`` the prior leg's shortlist iff the prior leg has an award lane (award/either);
     ``union`` the prior leg's declared dests iff it has a cash lane (cash/either) — so an
     either-mode hop carries its cash-reachable dests forward and a leg after a pure-cash leg
-    anchors on that leg's declared dests rather than silently chaining past it.
+    anchors on that leg's declared dests rather than silently chaining past it — with ``pairs``
+    naming that cash lane's onward artifact, whose bridge pairs date the union departures.
     """
     if prior_leg is None:
         return None
@@ -1435,6 +1436,8 @@ def _chain_source(
         source["from"] = prior_shortlist
     source["field"] = "dest"
     source["union"] = _leg_declared_dests(prior_leg, home_origins) if prior_cash else []
+    if prior_cash:
+        source["pairs"] = f"legs/{prior_leg['id']}/onward.json"
     source["override"] = _leg_override(leg)
     return source
 
@@ -1448,19 +1451,21 @@ def _skip_contribution(
     landings (this leg's own non-override ``from``/``union``) plus leg ``i-1``'s own skip
     contribution when it too is optional (folding consecutive optionals); the first leg contributes
     the trip's declared home origins. The leg's own explicit-origins override NEVER enters — those
-    anchor only its own full-variant sweep and vanish with the leg (MAJOR-1). Each ``from`` source
-    also carries the pre-boundary's ``stay_nights`` so the successor's window envelope can search
-    the skip variant's stay-valid departures off those arrivals (MAJOR-2)."""
+    anchor only its own full-variant sweep and vanish with the leg (MAJOR-1). Each source also
+    carries the pre-boundary's ``stay_nights``, and its ``union`` the pre-boundary's ``pairs``
+    artifact, so both lanes bound the skip variant's departures off that boundary's candidates
+    plus its stay (MAJOR-2)."""
     if endpoint_source is None:
         return [{"union": list(leg["origins"])}]
     own: dict = {}
     if "from" in endpoint_source:
         own["from"] = endpoint_source["from"]
         own["field"] = endpoint_source["field"]
-        if prior_leg is not None and "stay_nights" in prior_leg:
-            own["stay_nights"] = prior_leg["stay_nights"]
     if endpoint_source.get("union"):
         own["union"] = list(endpoint_source["union"])
+        own["pairs"] = endpoint_source["pairs"]
+    if own and prior_leg is not None and "stay_nights" in prior_leg:
+        own["stay_nights"] = prior_leg["stay_nights"]
     sources = [own] if own else []
     return sources + [dict(src) for src in endpoint_source.get("skip_sources", [])]
 
@@ -1468,10 +1473,9 @@ def _skip_contribution(
 def resolve_source_airports(slug: str, source: dict) -> set[str]:
     """A chain/skip source's departure airports: its ``from`` shortlist's ``field`` values unioned
     with its carried ``union`` dests. Shared by the sweep (:func:`sweeps._chained_endpoints`) and
-    cash (:func:`shortlist._gateway_dates`) lanes so skip transparency resolves identically — both
-    for airports (here) and for the temporal half: each lane resolves a skip source's departure
-    dates exactly as it resolves its own chain source, over the shared stay-shifted window
-    (:func:`sweeps._skip_source_window`)."""
+    cash (:func:`shortlist._gateway_dates`) lanes so skip transparency resolves the same airports;
+    each lane resolves a skip source's departure dates exactly as it resolves its own chain
+    source."""
     airports = set(source.get("union", []))
     if "from" in source:
         prior = json.loads(artifact_read(slug, source["from"]))
@@ -1544,6 +1548,11 @@ def compile_graph(slug: str) -> dict:
         # Cash pairs read a prior shortlist only when the prior leg carried an award lane.
         prior_award = prior_leg is not None and prior_leg["mode"] in ("award", "either")
         origin_shortlist = prior_shortlist if prior_award else None
+        pairs_inputs: list[str] = []
+        if endpoint_source is not None:
+            for src in [endpoint_source, *endpoint_source.get("skip_sources", [])]:
+                if "pairs" in src and src["pairs"] not in pairs_inputs:
+                    pairs_inputs.append(src["pairs"])
 
         leg_sweeps: list[str] = []
         if award:
@@ -1596,7 +1605,8 @@ def compile_graph(slug: str) -> dict:
                     leg=leg_id,
                     inputs=([origin_shortlist] if origin_shortlist else [])
                     + leg_sweeps
-                    + [name for name in skip_from_inputs if name != origin_shortlist],
+                    + [name for name in skip_from_inputs if name != origin_shortlist]
+                    + pairs_inputs,
                     outputs=[onward],
                     command=["getaway", "shortlist", "onward", slug, "--leg", leg_id],
                     endpoint_source=endpoint_source,

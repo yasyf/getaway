@@ -300,9 +300,7 @@ def test_floor_origin_displacement_is_disclosed(base: str) -> None:
     doc = run(base, rows)
 
     assert ids(doc) == [*[f"SFO{i}" for i in range(11)], "LAX-FLOOR"]
-    assert doc["truncation"] == {
-        "NRT": {"considered": 13, "kept": 12, "displaced": 1}
-    }
+    assert doc["truncation"] == {"NRT": {"considered": 13, "kept": 12, "displaced": 1}}
 
 
 # --- veto, avoid airlines, search-state passthrough ---
@@ -532,6 +530,12 @@ def onward_row(rid: str, origin: str, dest: str, date: str, mileage: str) -> dic
     return api_row(rid, origin, dest, date, "aeroplan", {"J": {"mileage": mileage, "seats": 2}})
 
 
+def days(start: str, end: str) -> list[str]:
+    lo = dt.date.fromisoformat(start)
+    span = (dt.date.fromisoformat(end) - lo).days
+    return [(lo + dt.timedelta(days=offset)).isoformat() for offset in range(span + 1)]
+
+
 def _hybrid_legs() -> list[dict]:
     return [
         {"origins": ["SFO"], "dests": ["NRT"]},  # outbound award to the gateway
@@ -588,42 +592,190 @@ def test_onward_bridge_pairs_cross_gateways_and_dests_without_award_gating(base:
     doc = shortlist.onward_minima(base, "hop", now=clock())
     assert doc["minima"] == []  # a pure-cash leg has no award option
     assert {(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]} == {
-        ("NRT", "OKA", "2026-09-12"),
-        ("NRT", "ISG", "2026-09-12"),
+        ("NRT", dest, date) for dest in ("OKA", "ISG") for date in days("2026-09-11", "2026-09-14")
     }
 
 
-def test_onward_stay_nights_shifts_bridge_pair_dates(base: str) -> None:
-    # Arrival NRT 2026-09-12, stay {2,3} -> hop departs [arrival+2 .. arrival+3] = 09-14/09-15.
+@pytest.mark.parametrize(
+    ("outbound_extra", "hop_extra", "expected"),
+    [
+        pytest.param(
+            {}, {}, days("2026-09-11", "2026-09-14"), id="departure-minus-one-to-plus-two"
+        ),
+        pytest.param(
+            {},
+            {"window": {"start": "2026-09-11", "end": "2026-09-11"}},
+            ["2026-09-11"],
+            id="dateline-arrival-day-before",
+        ),
+        pytest.param(
+            {},
+            {"window": {"start": "2026-09-14", "end": "2026-09-14"}},
+            ["2026-09-14"],
+            id="overnight-arrival-two-days-after",
+        ),
+        pytest.param(
+            {},
+            {"window": {"start": "2026-09-01", "end": "2026-09-10"}},
+            [],
+            id="two-days-before-cut",
+        ),
+        pytest.param(
+            {},
+            {"window": {"start": "2026-09-15", "end": "2026-09-30"}},
+            [],
+            id="three-days-after-cut",
+        ),
+        pytest.param(
+            {"stay_nights": {"min": 2, "max": 3}},
+            {},
+            days("2026-09-13", "2026-09-17"),
+            id="stay-shifts-bound",
+        ),
+        pytest.param(
+            {"stay_nights": {"min": 2, "max": 3}},
+            {"window": {"start": "2026-09-15", "end": "2026-09-30"}},
+            days("2026-09-15", "2026-09-17"),
+            id="stay-bound-clamps-to-leg-window",
+        ),
+    ],
+)
+def test_onward_bounds_pair_dates_off_predecessor_departure(
+    base: str, outbound_extra: dict, hop_extra: dict, expected: list[str]
+) -> None:
     set_plan(
         base,
         legs=[
-            {"origins": ["SFO"], "dests": ["NRT"], "stay_nights": {"min": 2, "max": 3}},
-            {"id": "hop", "mode": "cash", "dests": ["OKA"]},
+            {"origins": ["SFO"], "dests": ["NRT"], **outbound_extra},
+            {"id": "hop", "mode": "cash", "dests": ["OKA"], **hop_extra},
             {"id": "return", "dests": "$origins"},
         ],
     )
     _write_gateway_shortlist(base)
     doc = shortlist.onward_minima(base, "hop", now=clock())
-    assert {(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]} == {
-        ("NRT", "OKA", "2026-09-14"),
-        ("NRT", "OKA", "2026-09-15"),
-    }
+    assert [(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]] == [
+        ("NRT", "OKA", date) for date in expected
+    ]
 
 
-def test_onward_no_stay_keeps_same_date_pairs(base: str) -> None:
-    # Degeneracy: no stay marker leaves the hop's candidate date at the predecessor arrival.
+@pytest.mark.parametrize(
+    ("window", "home_extra", "constraints", "expected"),
+    [
+        pytest.param(
+            {**WINDOW, "end": "2026-09-12"},
+            {},
+            {},
+            days("2026-09-11", "2026-09-14"),
+            id="trip-window-end-is-soft",
+        ),
+        pytest.param(
+            {**WINDOW, "start": "2026-09-13"},
+            {},
+            {},
+            days("2026-09-11", "2026-09-14"),
+            id="trip-window-start-is-soft",
+        ),
+        pytest.param(
+            WINDOW,
+            {"window": {"start": "2026-09-13", "end": "2026-09-20"}},
+            {},
+            days("2026-09-13", "2026-09-14"),
+            id="leg-window",
+        ),
+        pytest.param(
+            WINDOW,
+            {},
+            {"return_arrival_by": {"latest_local_date": "2026-09-12", "confirmed": True}},
+            days("2026-09-11", "2026-09-12"),
+            id="return-arrival-by",
+        ),
+    ],
+)
+def test_onward_clamps_pair_dates_to_hard_bounds_only(
+    base: str, window: dict, home_extra: dict, constraints: dict, expected: list[str]
+) -> None:
+    legs = [
+        {"origins": ["SFO"], "dests": ["NRT"]},
+        {"id": "home", "mode": "cash", "dests": "$origins", **home_extra},
+    ]
+    trips.set_patch(base, {"window": window, "plan": {"legs": legs, "constraints": constraints}})
+    _write_gateway_shortlist(base)
+    doc = shortlist.onward_minima(base, "home", now=clock())
+    assert [(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]] == [
+        ("NRT", "SFO", date) for date in expected
+    ]
+
+
+def test_onward_skip_and_union_gateways_bound_off_their_pre_boundary_pairs(base: str) -> None:
     set_plan(
         base,
         legs=[
             {"origins": ["SFO"], "dests": ["NRT"]},
+            {
+                "id": "pos",
+                "mode": "cash",
+                "optional": True,
+                "dests": ["KIX"],
+                "stay_nights": {"min": 1, "max": 2},
+            },
+            {"id": "hub", "mode": "cash", "optional": True, "dests": ["ICN"]},
             {"id": "hop", "mode": "cash", "dests": ["OKA"]},
-            {"id": "return", "dests": "$origins"},
         ],
     )
     _write_gateway_shortlist(base)
-    doc = shortlist.onward_minima(base, "hop", now=clock())
-    assert {p["date"] for p in doc["bridge_pairs"]} == {"2026-09-12"}
+    pos, hub, hop = (
+        shortlist.onward_minima(base, leg, now=clock()) for leg in ("pos", "hub", "hop")
+    )
+    assert [(p["gateway"], p["date"]) for p in pos["bridge_pairs"]] == [
+        ("NRT", date) for date in days("2026-09-11", "2026-09-14")
+    ]
+    assert [(p["gateway"], p["date"]) for p in hub["bridge_pairs"]] == [
+        *(("KIX", date) for date in days("2026-09-11", "2026-09-18")),
+        *(("NRT", date) for date in days("2026-09-11", "2026-09-14")),
+    ]
+    assert [(p["gateway"], p["date"]) for p in hop["bridge_pairs"]] == [
+        *(("ICN", date) for date in days("2026-09-10", "2026-09-20")),
+        *(("KIX", date) for date in days("2026-09-11", "2026-09-18")),
+        *(("NRT", date) for date in days("2026-09-11", "2026-09-14")),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        pytest.param(["pos"], {}, id="first-position-leg-cuts-nothing"),
+        pytest.param(
+            ["pos", "hop"],
+            {
+                "date_bound": {
+                    "offset_days": {"min": -1, "max": 2},
+                    "envelope": {"start": "2026-09-01", "end": "2026-09-30"},
+                    "considered": 31,
+                    "kept": 6,
+                }
+            },
+            id="chained-leg-discloses-bound",
+        ),
+    ],
+)
+def test_onward_discloses_the_date_bound_cut(base: str, runs: list[str], expected: dict) -> None:
+    set_plan(
+        base,
+        legs=[
+            {
+                "id": "pos",
+                "mode": "cash",
+                "origins": ["SFO"],
+                "dests": ["NRT"],
+                "window": {"start": "2026-09-01", "end": "2026-09-03"},
+            },
+            {"id": "hop", "mode": "cash", "dests": ["OKA"]},
+        ],
+    )
+    docs = [shortlist.onward_minima(base, leg, now=clock()) for leg in runs]
+    assert docs[-1]["truncation"] == expected
+    written = json.loads(trips.artifact_read(base, f"legs/{runs[-1]}/onward.json"))
+    assert written["truncation"] == expected
 
 
 def test_onward_positioning_leg_prices_own_origins_over_window(base: str) -> None:
@@ -671,6 +823,7 @@ def test_onward_cash_after_cash_prices_carried_union(base: str) -> None:
             {"id": "return", "dests": "$origins"},
         ],
     )
+    shortlist.onward_minima(base, "pos", now=clock())
     doc = shortlist.onward_minima(base, "hop", now=clock())
     assert doc["minima"] == []
     assert {(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]} == {
@@ -696,13 +849,16 @@ def test_onward_optional_positioning_prices_home_gateway_via_skip(base: str) -> 
                 "id": "onward",
                 "mode": "cash",
                 "dests": ["NRT"],
-                "window": {"start": "2026-09-05", "end": "2026-09-05"},
+                "window": {"start": "2026-09-03", "end": "2026-09-05"},
             },
         ],
     )
+    shortlist.onward_minima(base, "pos", now=clock())
     doc = shortlist.onward_minima(base, "onward", now=clock())
-    assert {p["gateway"] for p in doc["bridge_pairs"]} == {"LAX", "SFO"}
-    assert {(p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]} == {("NRT", "2026-09-05")}
+    assert [(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]] == [
+        ("LAX", "NRT", "2026-09-03"),
+        *(("SFO", "NRT", date) for date in days("2026-09-03", "2026-09-05")),
+    ]
 
 
 def test_onward_either_after_pure_cash_prices_carried_union(base: str) -> None:
@@ -727,6 +883,7 @@ def test_onward_either_after_pure_cash_prices_carried_union(base: str) -> None:
             {"id": "return", "dests": "$origins"},
         ],
     )
+    shortlist.onward_minima(base, "pos", now=clock())
     doc = shortlist.onward_minima(base, "hop", now=clock())
     assert doc["minima"] == []  # no hop award availability seeded
     assert {(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]} == {
@@ -753,10 +910,8 @@ def test_onward_override_origins_replace_chained_gateways(base: str) -> None:
     )
     _write_gateway_shortlist(base)  # outbound reaches NRT@2026-09-12
     doc = shortlist.onward_minima(base, "hop", now=clock())
-    assert {p["gateway"] for p in doc["bridge_pairs"]} == {"KIX"}  # no NRT from the dropped chain
     assert {(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]} == {
         ("KIX", "OKA", "2026-09-14"),
-        ("KIX", "OKA", "2026-09-15"),
     }
 
 
@@ -788,8 +943,7 @@ def test_onward_either_after_award_override_replaces_and_keeps_own_minima(base: 
     doc = shortlist.onward_minima(base, "hop", now=clock())
     assert {(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]} == {
         ("KIX", "OKA", "2026-09-14"),
-        ("KIX", "OKA", "2026-09-15"),
-    }  # exactly the override pairs — no NRT from the dropped chain
+    }
     assert {(m["gateway"], m["onward_dest"], m["date"]) for m in doc["minima"]} == {
         ("KIX", "OKA", "2026-09-14"),
     }  # the KIX award row kept; the origin filter keeps override-origin rows
@@ -811,17 +965,17 @@ def test_onward_either_after_either_carries_shortlist_and_union(base: str) -> No
             {"id": "return", "dests": "$origins"},
         ],
     )
-    _write_gateway_shortlist(base)  # outbound (either) reaches NRT@2026-09-12
+    _write_gateway_shortlist(base)
+    shortlist.onward_minima(base, "outbound", now=clock())
     doc = shortlist.onward_minima(base, "hop", now=clock())
     assert {(p["gateway"], p["onward_dest"], p["date"]) for p in doc["bridge_pairs"]} == {
-        ("NRT", "OKA", "2026-09-12"),
         ("NRT", "OKA", "2026-09-14"),
         ("NRT", "OKA", "2026-09-15"),
     }
 
 
 @pytest.mark.parametrize(
-    ("legs", "expected"),
+    ("legs", "priors", "expected"),
     [
         pytest.param(
             [
@@ -829,6 +983,7 @@ def test_onward_either_after_either_carries_shortlist_and_union(base: str) -> No
                 {"id": "hop", "mode": "cash", "dests": ["NRT", "OKA"]},
                 {"id": "return", "dests": "$origins"},
             ],
+            [],
             {("NRT", "OKA")},
             id="from-shortlist-landing",
         ),
@@ -838,6 +993,7 @@ def test_onward_either_after_either_carries_shortlist_and_union(base: str) -> No
                 {"id": "hop", "mode": "either", "dests": ["NRT", "OKA"], "window": HOP_DAY},
                 {"id": "return", "dests": "$origins"},
             ],
+            ["outbound"],
             {("NRT", "OKA")},
             id="carried-union-landing",
         ),
@@ -848,6 +1004,7 @@ def test_onward_either_after_either_carries_shortlist_and_union(base: str) -> No
                 {"id": "hop", "mode": "cash", "dests": ["NRT", "KIX", "OKA"], "window": HOP_DAY},
                 {"id": "return", "dests": "$origins"},
             ],
+            ["pos"],
             {("KIX", "NRT"), ("KIX", "OKA"), ("NRT", "KIX"), ("NRT", "OKA")},
             id="skip-source-landing",
         ),
@@ -863,6 +1020,7 @@ def test_onward_either_after_either_carries_shortlist_and_union(base: str) -> No
                 },
                 {"id": "return", "dests": "$origins"},
             ],
+            [],
             {("KIX", "OKA")},
             id="override-origin",
         ),
@@ -872,16 +1030,19 @@ def test_onward_either_after_either_carries_shortlist_and_union(base: str) -> No
                 {"id": "hop", "mode": "cash", "dests": ["NRT"]},
                 {"id": "return", "dests": "$origins"},
             ],
+            [],
             set(),
             id="sole-pair-collapses",
         ),
     ],
 )
 def test_onward_bridge_pairs_exclude_same_airport(
-    base: str, legs: list[dict], expected: set[tuple[str, str]]
+    base: str, legs: list[dict], priors: list[str], expected: set[tuple[str, str]]
 ) -> None:
     set_plan(base, legs=legs)
     _write_gateway_shortlist(base)
+    for prior in priors:
+        shortlist.onward_minima(base, prior, now=clock())
     doc = shortlist.onward_minima(base, "hop", now=clock())
     assert {(p["gateway"], p["onward_dest"]) for p in doc["bridge_pairs"]} == expected
 

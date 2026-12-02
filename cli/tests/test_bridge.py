@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from fli.search import SearchHTTPError
 
 from getaway import airports, bridge, prefs, trips
 from getaway.paths import UsageError
@@ -573,6 +574,177 @@ def test_missing_serpapi_key_preserves_fli_failure_detail(
             }
         ],
     }
+
+
+def http_error(status: int | None) -> SearchHTTPError:
+    return SearchHTTPError("Google Flights returned an error response", status_code=status)
+
+
+def dated_pairs(count: int) -> list[dict]:
+    return [{**PAIR, "date": f"2026-09-{10 + i}"} for i in range(count)]
+
+
+def failure_row(date: str, reason: str, *, retryable: bool) -> dict:
+    return {
+        "gateway": "NRT",
+        "onward_dest": "OKA",
+        "date": date,
+        "cabin": "economy",
+        "reason": reason,
+        "retryable": retryable,
+    }
+
+
+BLOCKED = "blocked: fli HTTP 429 from Google Flights; fallback: no serpapi key"
+SKIPPED = "blocked: fli skipped after 3 consecutive HTTP 429 responses; fallback: no serpapi key"
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "retryable"),
+    [
+        (429, BLOCKED, False),
+        (
+            500,
+            "search error: Google Flights returned an error response; fallback: no serpapi key",
+            True,
+        ),
+        (
+            None,
+            "search error: Google Flights returned an error response; fallback: no serpapi key",
+            True,
+        ),
+    ],
+    ids=["429-blocked", "500-retryable", "no-status-retryable"],
+)
+def test_fli_http_error_classifies_blocked_only_on_429(
+    getaway_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int | None,
+    reason: str,
+    retryable: bool,
+) -> None:
+    make_trip()
+    write_onward([PAIR])
+
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
+        raise http_error(status)
+
+    monkeypatch.setattr(bridge, "_search_flights", fli_search)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: None)
+
+    assert bridge.run(SLUG, "outbound", now=clock()) == {"quotes": 0, "failures": 1}
+    assert bridge_out() == {
+        "quotes": [],
+        "failures": [failure_row("2026-09-10", reason, retryable=retryable)],
+    }
+
+
+def test_blocked_streak_stops_fli_and_records_remaining_pairs_blocked(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_trip()
+    write_onward(dated_pairs(5))
+    fli_calls: list[str] = []
+
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
+        fli_calls.append(date)
+        raise http_error(429)
+
+    monkeypatch.setattr(bridge, "_search_flights", fli_search)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: None)
+
+    assert bridge.run(SLUG, "outbound", now=clock()) == {"quotes": 0, "failures": 5}
+    assert fli_calls == ["2026-09-10", "2026-09-11", "2026-09-12"]
+    assert bridge_out()["failures"] == [
+        failure_row("2026-09-10", BLOCKED, retryable=False),
+        failure_row("2026-09-11", BLOCKED, retryable=False),
+        failure_row("2026-09-12", BLOCKED, retryable=False),
+        failure_row("2026-09-13", SKIPPED, retryable=False),
+        failure_row("2026-09-14", SKIPPED, retryable=False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("reset", "reset_failure"),
+    [
+        ([fake_result(120.0)], None),
+        (
+            [],
+            failure_row(
+                "2026-09-12", "no results returned; fallback: no serpapi key", retryable=True
+            ),
+        ),
+        (
+            http_error(503),
+            failure_row(
+                "2026-09-12",
+                "search error: Google Flights returned an error response; fallback: no serpapi key",
+                retryable=True,
+            ),
+        ),
+    ],
+    ids=["priced", "empty", "http-503"],
+)
+def test_non_blocked_fli_response_resets_the_streak(
+    getaway_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reset: list | SearchHTTPError,
+    reset_failure: dict | None,
+) -> None:
+    make_trip()
+    write_onward(dated_pairs(7))
+    responses = iter([http_error(429), http_error(429), reset, *[http_error(429)] * 3])
+    fli_calls: list[str] = []
+
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
+        fli_calls.append(date)
+        response = next(responses)
+        if isinstance(response, SearchHTTPError):
+            raise response
+        return response
+
+    monkeypatch.setattr(bridge, "_search_flights", fli_search)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: None)
+
+    bridge.run(SLUG, "outbound", now=clock())
+    assert fli_calls == [f"2026-09-{10 + i}" for i in range(6)]
+    assert bridge_out()["failures"] == [
+        failure_row("2026-09-10", BLOCKED, retryable=False),
+        failure_row("2026-09-11", BLOCKED, retryable=False),
+        *([reset_failure] if reset_failure else []),
+        failure_row("2026-09-13", BLOCKED, retryable=False),
+        failure_row("2026-09-14", BLOCKED, retryable=False),
+        failure_row("2026-09-15", BLOCKED, retryable=False),
+        failure_row("2026-09-16", SKIPPED, retryable=False),
+    ]
+
+
+def test_serpapi_still_prices_pairs_after_fli_stops(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_trip()
+    write_onward(dated_pairs(5))
+    fli_calls: list[str] = []
+    serp_calls: list[str] = []
+
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
+        fli_calls.append(date)
+        raise http_error(429)
+
+    def serp_search(
+        origin: str, dest: str, date: str, cabin: str, api_key: str | None = None
+    ) -> list:
+        serp_calls.append(date)
+        return [fake_result(90.0)]
+
+    monkeypatch.setattr(bridge, "_search_flights", fli_search)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: "serp-key")
+    monkeypatch.setattr(bridge.serp, "search", serp_search)
+
+    assert bridge.run(SLUG, "outbound", now=clock()) == {"quotes": 5, "failures": 0}
+    assert fli_calls == ["2026-09-10", "2026-09-11", "2026-09-12"]
+    assert serp_calls == [f"2026-09-{10 + i}" for i in range(5)]
+    assert [quote["source"] for quote in bridge_out()["quotes"]] == ["serpapi"] * 5
 
 
 def test_past_origin_local_date_is_nonretryable_and_never_queried(getaway_home: Path) -> None:
