@@ -34,5 +34,6 @@
     "venture": {"name": "Venture"},
     "venture-one": {"name": "VentureOne"},
     "spark-miles": {"name": "Spark Miles for Business"}
-  }
+  },
+  "rove": {}
 }

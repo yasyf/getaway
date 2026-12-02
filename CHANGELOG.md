@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Rove Miles joins the registry as a transferable currency (bank slug
+  `rove`) with one path: 1:1 into Lufthansa Miles & More, a 2,000-mile
+  minimum, posting usually instant and up to a day. `getaway options` and
+  `getaway afford` now list it for `lufthansa` awards, which previously
+  showed no bank transfer path. Rove's other transfer partners are not
+  added yet.
 - Answer first. `getaway options` answers one direction in one call and
   one key resolve. It runs a padded, comma-listed `/search` over every
   cabin and picks rows in the preferred cabin or above, spread across

@@ -79,6 +79,7 @@ def test_banks_declare_gather_auth() -> None:
         "capitalone": "token",
         "chase": "cookie",
         "citi": "cookie",
+        "rove": "cookie",
     }
     for row in registry.banks().values():
         assert row["gather_auth"] in registry.GATHER_AUTH_CLASSES
@@ -113,14 +114,15 @@ def test_sells_points_agrees_with_points_pricing() -> None:
         assert progs[slug]["sells_points"] == pricing[slug]["sells_points"], slug
 
 
-def test_four_banks_each_carry_a_currency() -> None:
+def test_five_banks_each_carry_a_currency() -> None:
     banks = registry.banks()
-    assert set(banks) == {"amex", "chase", "citi", "capitalone"}
+    assert set(banks) == {"amex", "chase", "citi", "capitalone", "rove"}
     assert {slug: row["currency"] for slug, row in banks.items()} == {
         "amex": "Membership Rewards",
         "chase": "Ultimate Rewards",
         "citi": "ThankYou Points",
         "capitalone": "Capital One miles",
+        "rove": "Rove Miles",
     }
 
 
@@ -160,9 +162,11 @@ def test_card_gates_are_present_only_for_chase_and_citi() -> None:
         "chase": True,
         "citi": True,
         "capitalone": False,
+        "rove": False,
     }
     assert all("card_gate" not in entry for entry in partners["amex"])
     assert all("card_gate" not in entry for entry in partners["capitalone"])
+    assert all("card_gate" not in entry for entry in partners["rove"])
 
 
 def test_card_gates_pin_the_qualifying_products() -> None:
@@ -278,7 +282,7 @@ def test_cli_hosts_unifies_programs_and_banks_with_auth() -> None:
     result = CliRunner().invoke(registry.registry_group, ["hosts"])
     assert result.exit_code == 0
     rows = json.loads(result.output)
-    assert len(rows) == 34 + 4
+    assert len(rows) == 34 + 5
     by_slug = {r["slug"]: r for r in rows}
     assert by_slug["delta"] == {
         "slug": "delta",
@@ -297,6 +301,12 @@ def test_cli_hosts_unifies_programs_and_banks_with_auth() -> None:
         "kind": "bank",
         "gather_auth": "device_wall",
         "hosts": ["americanexpress.com", "global.americanexpress.com"],
+    }
+    assert by_slug["rove"] == {
+        "slug": "rove",
+        "kind": "bank",
+        "gather_auth": "cookie",
+        "hosts": ["rove.com", "www.rove.com"],
     }
 
 
@@ -332,6 +342,22 @@ def test_hotel_programs_reachable_by_transfer() -> None:
         "choice": {"amex", "citi", "capitalone"},
         "wyndham": {"chase", "citi", "capitalone"},
     }
+
+
+def test_miles_and_more_reachable_only_from_rove() -> None:
+    assert registry.transfer_partners()["rove"] == [
+        {
+            "program": "lufthansa",
+            "ratio": "1:1",
+            "increment": None,
+            "note": (
+                "Rove transfers a 2,000-mile minimum; the transfer usually posts instantly, "
+                "up to 1 day (as reported 2026-12-01)."
+            ),
+        }
+    ]
+    for bank in ("amex", "chase", "citi", "capitalone"):
+        assert all(e["program"] != "lufthansa" for e in registry.transfer_partners()[bank]), bank
 
 
 def test_cli_points_pricing_unknown_program_exits_no_data() -> None:

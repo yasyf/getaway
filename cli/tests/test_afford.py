@@ -128,6 +128,24 @@ def test_chase_card_access(cards: list[dict], status: str, held: list[str]) -> N
     }
 
 
+def test_miles_and_more_funds_only_through_rove() -> None:
+    result = afford.afford("lufthansa", 55000, _prefs({"lufthansa": 5000}, {"rove": 50000}))
+    assert result["transfer_paths"] == [
+        {
+            "bank": "rove",
+            "bank_balance": 50000,
+            "ratio": "1:1",
+            "points_required": 50000,
+            "covers": True,
+            "note": (
+                "Rove transfers a 2,000-mile minimum; the transfer usually posts instantly, "
+                "up to 1 day (as reported 2026-12-01)."
+            ),
+            "card_access": None,
+        }
+    ]
+
+
 def test_ungated_amex_path_has_no_card_access() -> None:
     result = afford.afford(
         "aeroplan",

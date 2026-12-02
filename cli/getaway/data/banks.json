@@ -30,5 +30,13 @@
     "currency": "Capital One miles",
     "gather_auth": "token",
     "awardwallet": null
+  },
+  "rove": {
+    "name": "Rove",
+    "domain": "rove.com",
+    "dashboard_host": "www.rove.com",
+    "currency": "Rove Miles",
+    "gather_auth": "cookie",
+    "awardwallet": null
   }
 }

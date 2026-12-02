@@ -376,7 +376,7 @@ def test_options_funding_reads_afford_position_when_balances_on_file(
 
 
 @respx.mock
-def test_options_names_a_program_with_no_transfer_path(
+def test_options_funds_miles_and_more_through_rove_with_its_note(
     api_key: None, frozen_clock: Callable
 ) -> None:
     respx.get(SEARCH_URL).mock(return_value=search_page(ROWS[3:]))
@@ -384,6 +384,28 @@ def test_options_names_a_program_with_no_transfer_path(
     doc = options.options(["SFO"], ["GVA"], D1, D1, "business", now=frozen_clock)
     assert doc["options"][0]["funding"] == {
         "program": "lufthansa",
+        "miles_needed": 55000,
+        "bank_transferable": True,
+        "transfer_paths": [
+            {
+                "bank": "rove",
+                "currency": "Rove Miles",
+                "ratio": "1:1",
+                "points_required": 55000,
+                "card_access": None,
+                "note": (
+                    "Rove transfers a 2,000-mile minimum; the transfer usually posts instantly, "
+                    "up to 1 day (as reported 2026-12-01)."
+                ),
+            }
+        ],
+        "balances": "unknown",
+    }
+
+
+def test_funding_names_a_program_with_no_transfer_path() -> None:
+    assert options._funding("alaska", 55000, {}, balances_known=False) == {
+        "program": "alaska",
         "miles_needed": 55000,
         "bank_transferable": False,
         "transfer_paths": [],

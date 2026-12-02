@@ -130,7 +130,7 @@ as UTC.
 
 Every row in `cli/getaway/data/programs.json` and `banks.json` carries an
 `awardwallet` field — the AwardWallet provider code, or `null` —
-surfaced through `registry.awardwallet_map()`. 24 of the 38 registry
+surfaced through `registry.awardwallet_map()`. 24 of the 39 registry
 entries map (diffed against the live provider list 2026-07-14):
 
 | getaway slug | AwardWallet code |
@@ -169,8 +169,11 @@ AwardWallet, the field stays `null` forever, and balances ride the
 browser lane instead: American, Delta, United, British Airways, Flying
 Blue, SAS EuroBonus, Etihad, Ethiopian, Finnair, Frontier, Choice,
 Wyndham, and Capital One.
-The one remaining `null` is Spirit, defunct since 2026-05-02, whose slug
+Spirit is `null` because it is defunct since 2026-05-02; its slug
 survives only to mirror the seats.aero source list.
+The `rove` bank, added 2026-12-01, is `null` until the next
+`/providers/list` diff. AwardWallet tracks Rove Miles, but nobody has read
+its provider code off the live list yet, and codes are not guessable.
 
 ## Live-verification checklist
 
