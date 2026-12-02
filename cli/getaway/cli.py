@@ -4,7 +4,7 @@ import click
 
 from getaway.afford import afford_cmd
 from getaway.awardwallet import awardwallet_group
-from getaway.bridge import bridge_cmd
+from getaway.bridge import bridge_cmd, cash_cmd
 from getaway.constants import EXIT_USAGE
 from getaway.enhance import enhance_group
 from getaway.factors import rank_cmd
@@ -56,6 +56,7 @@ for command in (
     routes_cmd,
     rank_cmd,
     bridge_cmd,
+    cash_cmd,
 ):
     cli.add_command(command)
 

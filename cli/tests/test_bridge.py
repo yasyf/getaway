@@ -1,17 +1,22 @@
 import datetime as dt
 import json
+import sys
 import types
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 from fli.search import SearchHTTPError
+from fli.search.client import Client
 
-from getaway import airports, bridge, prefs, trips
+from getaway import airports, bridge, cli, prefs, trips
+from getaway.constants import EXIT_NO_DATA, EXIT_OK, EXIT_USAGE
 from getaway.paths import UsageError
 
 FROZEN = dt.datetime(2026, 9, 1, 12, 0, 0, tzinfo=dt.timezone.utc)  # 21:00 in JST
 SLUG = "2026-09-warm"
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def clock() -> Callable[[], dt.datetime]:
@@ -596,7 +601,11 @@ def failure_row(date: str, reason: str, *, retryable: bool) -> dict:
 
 
 BLOCKED = "blocked: fli HTTP 429 from Google Flights; fallback: no serpapi key"
-SKIPPED = "blocked: fli skipped after 3 consecutive HTTP 429 responses; fallback: no serpapi key"
+SKIPPED = "blocked: fli skipped after 3 consecutive blocked responses; fallback: no serpapi key"
+SOFT_BLOCKED = (
+    "blocked: Google Flights answered with a page that is not flights data; "
+    "fallback: no serpapi key"
+)
 
 
 @pytest.mark.parametrize(
@@ -799,7 +808,7 @@ def test_non_table_gateway_gets_past_date_guard(getaway_home: Path) -> None:
 def test_oka_alias_fix_patches_encode_and_decode(getaway_home: Path) -> None:
     import urllib.parse
 
-    bridge._install_oka_fix()
+    bridge._patch_fli()
     from fli.models import Airport, FlightSearchFilters, FlightSegment, PassengerInfo, TripType
     from fli.search import _decoders
 
@@ -857,3 +866,374 @@ def test_positioning_onward_bridges_to_quotes(getaway_home: Path) -> None:
         ("2026-09-01", "business"),
         ("2026-09-02", "business"),
     ]
+
+
+def future(days: int) -> str:
+    return (dt.date.today() + dt.timedelta(days=days)).isoformat()
+
+
+def future_pairs(count: int) -> list[dict]:
+    return [{**PAIR, "date": future(365 + i)} for i in range(count)]
+
+
+def google_answers(
+    monkeypatch: pytest.MonkeyPatch, answers: list[str | SearchHTTPError]
+) -> list[str]:
+    replies = iter(answers)
+    posts: list[str] = []
+
+    def post(self: Client, url: str, **kwargs: object) -> object:
+        posts.append(url)
+        reply = next(replies)
+        if isinstance(reply, SearchHTTPError):
+            raise reply
+        body = (FIXTURES / reply).read_text()
+        return types.SimpleNamespace(text=body, raise_for_status=lambda: None)
+
+    monkeypatch.setattr(Client, "post", post)
+    return posts
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    ["google_sorry_page.html", "google_302_moved.html"],
+    ids=["sorry-captcha-page", "302-moved-page"],
+)
+def test_search_flights_raises_soft_block_on_a_non_flights_page(
+    monkeypatch: pytest.MonkeyPatch, fixture: str
+) -> None:
+    posts = google_answers(monkeypatch, [fixture])
+    message = "^Google Flights answered with a page that is not flights data$"
+    with pytest.raises(bridge._SoftBlockError, match=message):
+        bridge._search_flights("SFO", "LAX", future(365), "economy")
+    assert len(posts) == 1
+
+
+def test_search_flights_reads_flights_wire_without_rows_as_no_flights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    posts = google_answers(monkeypatch, ["google_flights_no_rows.txt"])
+    assert bridge._search_flights("SFO", "LAX", future(365), "economy") is None
+    assert len(posts) == 1
+
+
+@pytest.mark.parametrize(
+    ("fixture", "fli_posts", "failures"),
+    [
+        pytest.param(
+            "google_sorry_page.html",
+            3,
+            [
+                *(failure_row(future(365 + i), SOFT_BLOCKED, retryable=False) for i in range(3)),
+                *(failure_row(future(368 + i), SKIPPED, retryable=False) for i in range(2)),
+            ],
+            id="soft-block-stops-fli-after-three",
+        ),
+        pytest.param(
+            "google_flights_no_rows.txt",
+            5,
+            [
+                failure_row(
+                    future(365 + i), "no results returned; fallback: no serpapi key", retryable=True
+                )
+                for i in range(5)
+            ],
+            id="real-empty-answer-stays-retryable",
+        ),
+    ],
+)
+def test_bridge_tells_a_soft_block_from_no_flights(
+    getaway_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fixture: str,
+    fli_posts: int,
+    failures: list[dict],
+) -> None:
+    make_trip()
+    write_onward(future_pairs(5))
+    posts = google_answers(monkeypatch, [fixture] * 5)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: None)
+
+    assert bridge.run(SLUG, "outbound", now=clock()) == {"quotes": 0, "failures": 5}
+    assert len(posts) == fli_posts
+    assert bridge_out() == {"quotes": [], "failures": failures}
+
+
+def test_soft_block_and_429_share_one_streak(
+    getaway_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_trip()
+    write_onward(future_pairs(4))
+    posts = google_answers(
+        monkeypatch, [http_error(429), "google_sorry_page.html", http_error(429)]
+    )
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: None)
+
+    assert bridge.run(SLUG, "outbound", now=clock()) == {"quotes": 0, "failures": 4}
+    assert len(posts) == 3
+    assert bridge_out()["failures"] == [
+        failure_row(future(365), BLOCKED, retryable=False),
+        failure_row(future(366), SOFT_BLOCKED, retryable=False),
+        failure_row(future(367), BLOCKED, retryable=False),
+        failure_row(future(368), SKIPPED, retryable=False),
+    ]
+
+
+def cash_fare(price: float, duration: int, fn: str, source: str = "fli") -> dict:
+    return {
+        "source": source,
+        "price": price,
+        "currency": "USD",
+        "duration_minutes": duration,
+        "stops": 0,
+        "connections": [],
+        "airline": "NH",
+        "flight_number": fn,
+        "departs_local": "2026-09-10T09:00",
+        "arrives_local": "2026-09-10T12:00",
+    }
+
+
+def test_cash_quotes_every_pair_but_an_airport_against_itself() -> None:
+    calls: list[tuple[str, str, str, str]] = []
+
+    def search(origin: str, dest: str, date: str, cabin: str) -> list:
+        calls.append((origin, dest, date, cabin))
+        return [fake_result(150.0, fn=f"{origin}{dest}")]
+
+    doc = bridge.cash(
+        ["SFO", "OAK"],
+        ["LAX", "SFO"],
+        ["2026-09-10", "2026-09-11"],
+        ["economy", "business"],
+        now=clock(),
+        search=search,
+    )
+    expected = [
+        (origin, dest, date, cabin)
+        for origin, dest in [("SFO", "LAX"), ("OAK", "LAX"), ("OAK", "SFO")]
+        for date in ["2026-09-10", "2026-09-11"]
+        for cabin in ["economy", "business"]
+    ]
+    assert calls == expected
+    assert doc == {
+        "quotes": [
+            {
+                "origin": origin,
+                "dest": dest,
+                "date": date,
+                "cabin": cabin,
+                "fares": [cash_fare(150.0, 180, f"{origin}{dest}")],
+            }
+            for origin, dest, date, cabin in expected
+        ],
+        "failures": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("top", "expected"),
+    [
+        pytest.param(1, [cash_fare(120.0, 90, "NH3")], id="top-1"),
+        pytest.param(
+            3,
+            [
+                cash_fare(120.0, 90, "NH3"),
+                cash_fare(120.0, 300, "NH2"),
+                cash_fare(150.0, 60, "NH4"),
+            ],
+            id="price-then-duration",
+        ),
+    ],
+)
+def test_cash_keeps_top_fares_by_price_then_duration(top: int, expected: list[dict]) -> None:
+    results = [
+        fake_result(200.0, duration=100, fn="NH1"),
+        fake_result(120.0, duration=300, fn="NH2"),
+        fake_result(120.0, duration=90, fn="NH3"),
+        fake_result(150.0, duration=60, fn="NH4"),
+        fake_result(None, duration=30, fn="NH5"),
+    ]
+    doc = bridge.cash(
+        ["NRT"],
+        ["OKA"],
+        ["2026-09-10"],
+        ["economy"],
+        top=top,
+        now=clock(),
+        search=lambda o, d, date, cabin: results,
+    )
+    assert [quote["fares"] for quote in doc["quotes"]] == [expected]
+
+
+def test_cash_failures_carry_typed_reasons_and_share_the_blocked_streak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fli_calls: list[str] = []
+
+    def fli_search(origin: str, dest: str, date: str, cabin: str) -> list:
+        fli_calls.append(date)
+        raise http_error(429)
+
+    monkeypatch.setattr(bridge, "_search_flights", fli_search)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: None)
+
+    doc = bridge.cash(
+        ["NRT"],
+        ["OKA"],
+        ["2026-08-31", *(f"2026-09-{10 + i}" for i in range(4))],
+        ["economy"],
+        now=clock(),
+    )
+    assert fli_calls == ["2026-09-10", "2026-09-11", "2026-09-12"]
+    assert doc == {
+        "quotes": [],
+        "failures": [
+            {
+                "origin": "NRT",
+                "dest": "OKA",
+                "date": date,
+                "cabin": "economy",
+                "reason": reason,
+                "retryable": False,
+            }
+            for date, reason in [
+                ("2026-08-31", "departure date past in origin-local time"),
+                ("2026-09-10", BLOCKED),
+                ("2026-09-11", BLOCKED),
+                ("2026-09-12", BLOCKED),
+                ("2026-09-13", SKIPPED),
+            ]
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("origins", "dests", "dates", "cabins", "message"),
+    [
+        pytest.param(
+            ["SFO"],
+            ["LAX"],
+            [f"2026-09-{i:02d}" for i in range(1, 26)],
+            ["economy"],
+            "^25 searches .pairs x dates x cabins. is over the cap of 24: narrow --origin, "
+            "--dest, the dates, or --cabin$",
+            id="over-the-cap",
+        ),
+        pytest.param(
+            ["SFO", "OAK", "SJC"],
+            ["LAX", "SFO"],
+            ["2026-09-10", "2026-09-11"],
+            ["economy", "premium", "business"],
+            "^30 searches",
+            id="self-pair-excluded-from-count-still-over",
+        ),
+        pytest.param(
+            ["SFO"],
+            ["SFO"],
+            ["2026-09-10"],
+            ["economy"],
+            "^--origin and --dest name the same one airport: no pair to quote$",
+            id="only-self-pairs",
+        ),
+    ],
+)
+def test_cash_refuses_before_any_search(
+    origins: list[str], dests: list[str], dates: list[str], cabins: list[str], message: str
+) -> None:
+    calls: list[str] = []
+
+    def search(origin: str, dest: str, date: str, cabin: str) -> list:
+        calls.append(date)
+        return [fake_result(120.0)]
+
+    with pytest.raises(UsageError, match=message):
+        bridge.cash(origins, dests, dates, cabins, now=clock(), search=search)
+    assert calls == []
+
+
+def test_cash_at_the_cap_runs_every_search() -> None:
+    calls: list[str] = []
+
+    def search(origin: str, dest: str, date: str, cabin: str) -> list:
+        calls.append(date)
+        return [fake_result(120.0)]
+
+    dates = [f"2026-09-{i:02d}" for i in range(7, 31)]
+    doc = bridge.cash(["NRT"], ["OKA"], dates, ["economy"], now=clock(), search=search)
+    assert calls == dates
+    assert len(doc["quotes"]) == bridge.MAX_CASH_SEARCHES
+
+
+def cash_row(date: str) -> dict:
+    return {"origin": "SFO", "dest": "LAX", "date": date, "cabin": "economy"}
+
+
+@pytest.mark.parametrize(
+    ("fli_results", "exit_code", "doc"),
+    [
+        pytest.param(
+            [fake_result(120.0)],
+            EXIT_OK,
+            {
+                "quotes": [
+                    {**cash_row(date), "fares": [cash_fare(120.0, 180, "NH1")]}
+                    for date in [future(30), future(31)]
+                ],
+                "failures": [],
+            },
+            id="priced",
+        ),
+        pytest.param(
+            None,
+            EXIT_NO_DATA,
+            {
+                "quotes": [],
+                "failures": [
+                    {
+                        **cash_row(date),
+                        "reason": "no results returned; fallback: no serpapi key",
+                        "retryable": True,
+                    }
+                    for date in [future(30), future(31)]
+                ],
+            },
+            id="nothing-priced",
+        ),
+    ],
+)
+def test_cash_cli_prints_the_document_and_exits_per_the_table(
+    monkeypatch: pytest.MonkeyPatch, fli_results: list | None, exit_code: int, doc: dict
+) -> None:
+    monkeypatch.setattr(bridge, "_search_flights", lambda o, d, date, cabin: fli_results)
+    monkeypatch.setattr(bridge.serp, "resolve_api_key_if_available", lambda: None)
+    args = ["--origin", "SFO", "--dest", "LAX", "--start", future(30), "--end", future(31)]
+    result = CliRunner().invoke(bridge.cash_cmd, [*args, "--cabin", "economy"])
+    assert result.exit_code == exit_code
+    assert json.loads(result.stdout) == doc
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param(["--date", future(30), "--start", future(30)], id="date-and-range"),
+        pytest.param(["--start", future(30)], id="start-without-end"),
+        pytest.param([], id="no-dates"),
+        pytest.param(["--start", future(31), "--end", future(30)], id="end-before-start"),
+        pytest.param(["--start", future(1), "--end", future(25)], id="over-the-cap"),
+        pytest.param(["--date", future(30), "--cabin", "economy,coach"], id="unknown-cabin"),
+        pytest.param(["--date", future(30), "--origin", "SFO,ZZZ"], id="unknown-airport"),
+    ],
+)
+def test_cash_cli_rejects_usage_with_exit_64_before_any_search(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], extra: list[str]
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(bridge, "_search_flights", lambda o, d, date, cabin: calls.append(date))
+    args = ["getaway", "cash", "--origin", "SFO", "--dest", "LAX", "--cabin", "economy", *extra]
+    monkeypatch.setattr(sys, "argv", args)
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+    assert exited.value.code == EXIT_USAGE
+    assert calls == []
+    assert capsys.readouterr().out == ""

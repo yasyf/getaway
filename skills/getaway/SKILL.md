@@ -36,7 +36,13 @@ Any ask with concrete endpoints gets options in chat before any board, workflow,
    Each call is one process and one key resolve. It runs one comma-listed `/search` across every cabin, with `--pad` days (default 3) searched either side of the window, and expands only the `--top` picks (default 6) to real itineraries. Picks come from the preferred cabin or above, spread across programs and dates, ordered nonstop first, then fewest connections, then miles. That is a retrieval order for a first look, not the rank lanes. Each option carries flights with local clocks and aircraft, seats, taxes in minor units with currency, booking links, and `fetched_at`. Its `funding` lists the bank transfer paths into its program, sized for the party, with the afford position when balances are on file. `calendar` gives each program's cheapest preferred-cabin row for every searched date, empty dates included. `search_state` uses the honest states. A direction usually costs one search call plus one call per option not already cached; a truncated page, an empty window (it widens a week each side, up to twice), or a pick with no itinerary in its cabin adds calls. A quota-floor stop still prints what it has, then exits 1. Add `--trip <slug> --label outbound` (or `return`) when the rows belong to a trip.
 3. Put the options in chat. Per direction, a short table: program, miles, fees, flights with times, seats, and whether each fits the constraint ("lands GVA 11:10, store open until 18:00: fits"). Under it, the booking link and the exact funding instruction built from `funding` ("transfer 60,000 Chase Ultimate Rewards to United, 1:1"); when `bank_transferable` is false, say that no bank transfers in. When the stated dates are thin, lift the standout from `calendar` ("nothing nonstop on the 4th; 62.5k nonstop on the 7th"). Say what is stale or unverified: `availability_updated_at` is when seats.aero last saw the space, and `unknown` seats need a live check.
 4. Ask only what the options make necessary, after showing them, in one `AskUserQuestion` at most. Never gate the first answer on an intake board, onboarding, or balances; missing balances are a footnote with the `/getaway:onboard` pointer.
-5. Price cash only when the user wants cash or the awards are absent or poor, and then in the cabin they would sit in.
+5. Price cash only when the user wants cash or the awards are absent or poor, and then in the cabin they would sit in. `cash` quotes one direction with no trip, through the bridge's fli driver and SerpApi fallback:
+
+   ```bash
+   $CLI cash --origin SFO --dest GVA,ZRH --date 2026-12-04 --cabin business --top 3
+   ```
+
+   Each quote carries the cheapest `--top` fares for one pair, date, and cabin, with price, duration, stops, connections, flight, local clocks, and `source`. Each failure carries a typed reason; a `blocked:` reason means Google refused this machine, and a fare may still exist. The call refuses more than 24 searches (pairs × dates × cabins) and exits 4 when nothing priced.
 
 ## The deep path
 
@@ -56,6 +62,7 @@ Take the deep path for an open-ended ask: a region or a vibe, hotels in scope, m
 | `shortlist` | Shortlist over a leg's sweep rows: `shortlist run <slug> --leg <leg-id>`, `shortlist onward <slug> --leg <leg-id>` |
 | `expand` | Journey composition: `expand run <slug>` (expand candidates, pair legs, write journeys), `expand detail <id> --cabin <c>` (one live trip) |
 | `bridge` | Cash-leg pricing through the hardened fli driver: `bridge <slug> --leg <leg-id>` |
+| `cash` | One direction's cash fares with no trip, through the same driver: `cash --origin <codes> --dest <codes> --date <date> --cabin <cabins>` |
 | `stays` | rooms.aero lodging: `stays intervals <slug>` (the per-journey worklist), `stays ingest <slug>` (normalized rows on stdin) |
 | `rank`, `afford`, `quality` | Lane-based rank over assess verdicts, transfer-first affordability, seat-quality classification |
 | `enhance` | Background enhancer primitives: `targets <slug> <verify\|seat-advice>` (the enumerated worklist), `merge <slug> <verify\|seat-advice>` (concurrency-safe result upsert, JSON array on stdin) |

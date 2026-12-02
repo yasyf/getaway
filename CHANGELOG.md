@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transfer to make in chat within minutes, and asks at most one question
   after showing them. The intake board and compiled workflow stay as the
   deep path for open-ended asks.
+- `getaway cash` quotes one direction's cash fares without a trip or an
+  `onward.json`. Its inputs are `--origin` and `--dest` comma lists,
+  repeated `--date` or a `--start`/`--end` range, and a required
+  `--cabin`, where a comma list lets cabins compete. Searches run the
+  bridge's path, fli first and SerpApi second, with the Okinawa (OKA)
+  alias fix, the origin-local date check, and the blocked early stop.
+  Same-airport pairs are skipped, and the output holds the `--top` fares
+  per pair, date, and cabin, cheapest then shortest, beside typed
+  failures. A call over 24 searches (pairs × dates × cabins) is a usage
+  error before any request, and a call that prices nothing exits 4. The
+  skill's answer-first cash step runs it.
 
 The journey engine: one dispatch plans the whole trip — outbound,
 return, hybrids, and hotel stays — as ranked journeys instead of
@@ -445,6 +456,14 @@ onboarding, and in-flight v1 trips are discarded, not migrated.
   failure, and three in a row stop that run's fli requests: every
   remaining pair goes to SerpApi when a key is on file, or is recorded
   `blocked`.
+- Google's soft block no longer passes for an empty answer. A flagged
+  machine can get an HTML page (the /sorry CAPTCHA) with a non-error
+  status instead of a 429; fli dropped that body and reported zero
+  results, so the early stop never fired and a blocked run kept sending
+  requests. A reply that does not open with the Flights wire format's
+  `)]}'` prefix is now the same non-retryable `blocked` failure as a 429
+  and counts toward the three-in-a-row stop, while a real empty answer
+  stays retryable.
 - A 1Password reference containing a double quote, backslash or
   newline fails before any Keychain read or `op read`, instead of being
   spliced into the `security` command line.
