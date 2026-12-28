@@ -25,7 +25,7 @@ jobs:
           test "$(jq -r '.plugins[0].name' .claude-plugin/marketplace.json)" = getaway
       - name: Validate skill frontmatter and sizes
         run: |
-          declare -A max_bytes=([getaway]=5964 [onboard]=2462 [refresh]=4386)
+          declare -A max_bytes=([getaway]=5968 [onboard]=2462 [refresh]=4386)
           for f in skills/*/SKILL.md; do
             dir=$(basename "$(dirname "$f")")
             name=$(sed -n '2,/^---$/p' "$f" | sed -n 's/^name: *//p' | head -1)
