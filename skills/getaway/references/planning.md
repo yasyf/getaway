@@ -1,6 +1,6 @@
 # Planning
 
-How each deep-path planning move works, from the raw ask to the presented board. An ask with concrete endpoints gets fast-path options in chat first ([SKILL.md](../SKILL.md), "Answer first"); everything here applies once the ask turns open-ended or the user wants whole journeys compared. Command flags live in `--help`; the rulings behind every rule here live in [doctrine.md](doctrine.md).
+How each deep-path planning move works, from the raw ask to the presented board. An ask with concrete endpoints gets fast-path options in chat first ([answer-first.md](answer-first.md), "Answer first"); everything here applies once the ask turns open-ended or the user wants whole journeys compared. Command flags live in `--help`; the rulings behind every rule here live in [doctrine.md](doctrine.md).
 
 ## Parsing the ask
 

@@ -60,7 +60,7 @@ one-card deck.
 
 The deep path's opening, in place of its `AskUserQuestion`. It never precedes a
 fast-path answer: an ask with concrete endpoints gets options in chat first
-([SKILL.md](../SKILL.md), "Answer first"). Every block is a built-in; the intake
+([answer-first.md](answer-first.md), "Answer first"). Every block is a built-in; the intake
 board carries no pack blocks. `presentation` is `board`, stats are balance chips
 plus the quota, and the submit starts the search.
 
@@ -160,7 +160,7 @@ plus the quota, and the submit starts the search.
 ```
 
 Read the outcomes back with the onboard form discipline
-([skills/onboard/SKILL.md](../../onboard/SKILL.md), "Confirm in the form"):
+([skills/onboard/references/form.md](../../onboard/references/form.md), "Confirm in the form"):
 placeholders are seeded from `prefs show`, a field absent from the outcomes
 stayed blank so its placeholder value is kept, and a preference never gets
 overwritten with an empty value. A typed `in-constraints` line lands in
