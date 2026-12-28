@@ -1,6 +1,6 @@
 ---
 name: refresh
-description: Refreshes getaway points, miles, elite statuses, and travel instruments. Triggers on "refresh my balances", "update my Aeroplan balance", "how many points do I have now", re-checking elite status, card or hotel points, credits or certificates, or pulling balances from AwardWallet.
+description: Triggers on "refresh my balances", "update my Aeroplan balance", "how many points do I have now", re-checking elite status, card or hotel points, credits or certificates, or pulling balances from AwardWallet. Refreshes travel instruments too.
 allowed-tools: Bash(jq:*), Bash(op:*), Bash(gog:*), Bash(cookiesync:*), Bash(uv:*), Agent
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: onboard
-description: Sets up getaway travel preferences. Triggers on "set up getaway", "set up my travel preferences", or recording airports, points balances, elite statuses, status goals, travel instruments, credit cards, travel documents, layover preferences, or avoid lists for award planning.
+description: Triggers on "set up getaway", "set up my travel preferences", or recording airports, points balances, elite statuses, status goals, travel instruments, credit cards, travel documents, layover preferences, or avoid lists for award planning.
 allowed-tools: Bash(jq:*), Bash(op:*), Bash(gog:*), Bash(cookiesync:*), Bash(uv:*), Agent
 ---
 
