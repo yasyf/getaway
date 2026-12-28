@@ -23,13 +23,16 @@ jobs:
           jq empty .claude-plugin/plugin.json .claude-plugin/marketplace.json
           test "$(jq -r .name .claude-plugin/plugin.json)" = getaway
           test "$(jq -r '.plugins[0].name' .claude-plugin/marketplace.json)" = getaway
-      - name: Validate skill frontmatter
+      - name: Validate skill frontmatter and sizes
         run: |
+          declare -A max_bytes=([getaway]=5968 [onboard]=2462 [refresh]=4386)
           for f in skills/*/SKILL.md; do
             dir=$(basename "$(dirname "$f")")
             name=$(sed -n '2,/^---$/p' "$f" | sed -n 's/^name: *//p' | head -1)
             test "$name" = "$dir" || { echo "frontmatter name '$name' != directory '$dir' in $f" >&2; exit 1; }
             sed -n '2,/^---$/p' "$f" | grep -q '^description: ' || { echo "missing description in $f" >&2; exit 1; }
+            test "$(sed -n '2,/^---$/p' "$f" | sed -n 's/^description: //p' | head -1 | tr -d '\n' | wc -c)" -le 300 || { echo "description over 300 bytes in $f" >&2; exit 1; }
+            test "$(wc -c < "$f")" -le "${max_bytes[$dir]}" || { echo "$f over ${max_bytes[$dir]} bytes" >&2; exit 1; }
           done
       - name: Validate CLI data files
         run: jq empty cli/getaway/data/*.json

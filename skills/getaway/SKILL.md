@@ -1,6 +1,6 @@
 ---
 name: getaway
-description: Plans award trips with judgment — flights across 28 mileage programs via seats.aero, hotel award stays via rooms.aero. Triggers on a concrete ask with named places and dates — "need to get to geneva this weekend... SFO → zurich/geneva in business, same on the way back" — on the dense trip ask — "I want to go away for roughly a week... warm, beachy, cheap points tickets for business class... avoid the common places we always go" — and whenever the user wants award options each way, a flight or trip on points or miles, award availability across a region ("west coast to Asia"), a round trip or open jaw, creative routings (lie flat on points to a hub with a cash hop onward, two awards stitched), hotel award nights, a cash positioning flight, mileage programs compared for a route, booking links or taxes for an award, or to resume a trip — or mentions seats.aero or rooms.aero. Needs a seats.aero Pro API key, from SEATS_AERO_API_KEY or a 1Password reference in ~/.getaway/preferences.json.
+description: Plans award trips on points or miles: flights via seats.aero, hotel awards via rooms.aero. Triggers on a trip ask with places and dates or an open-ended getaway, award availability by region, open jaws, creative routings, cash hops, mileage programs compared, booking links or taxes, resuming a trip.
 allowed-tools: Bash(uv:*), Bash(op:*), Agent, Workflow
 ---
 
@@ -17,7 +17,7 @@ Run that `prefs status` once at the main level before anything fans out: the fir
 
 ## Auth
 
-The CLI resolves the seats.aero Pro key itself: the `SEATS_AERO_API_KEY` environment variable wins when set; otherwise it reads the `op_ref` preference — a 1Password reference like `op://Vault/item/field` — with `op read`, once. The key it reads is cached in the macOS login Keychain under that reference, so later calls skip the 1Password prompt; parallel calls on a cold cache wait on a file lock and prompt once. Exit 2 means no key resolved: relay the printed remedy and stop, since nothing works without one.
+Needs a seats.aero Pro API key, from `SEATS_AERO_API_KEY` or a 1Password reference in `~/.getaway/preferences.json`. The CLI resolves the seats.aero Pro key itself: the `SEATS_AERO_API_KEY` environment variable wins when set; otherwise it reads the `op_ref` preference — a 1Password reference like `op://Vault/item/field` — with `op read`, once. The key it reads is cached in the macOS login Keychain under that reference, so later calls skip the 1Password prompt; parallel calls on a cold cache wait on a file lock and prompt once. Exit 2 means no key resolved: relay the printed remedy and stop, since nothing works without one.
 
 `prefs status` prints `{"configured": false}` (exit 1) when no balances are on file. That never gates an answer: show the options first, then add a one-line footnote pointing at `/getaway:onboard` ([../onboard/SKILL.md](../onboard/SKILL.md)) so the next answer can say which transfers the user's balances cover.
 
