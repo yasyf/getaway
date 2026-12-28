@@ -54,6 +54,8 @@ onboarding, and in-flight v1 trips are discarded, not migrated.
   canonical walk, routing shapes, the CLI map, trip memory, and the
   orchestration ladder) and `skills/onboard/references/` (Gmail
   auto-fill, balances from logins, and the form). `refresh` is unchanged.
+- Each skill's listing description fits in 300 bytes, and CI fails when a
+  description or a `SKILL.md` entry grows past its bound.
 - `getaway options` picks rows on the stated dates first, as long as
   they can seat the party, and fills the remaining slots from padded
   dates. Options are ordered in-window, then nonstop, then fewest

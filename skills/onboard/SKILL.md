@@ -1,6 +1,6 @@
 ---
 name: onboard
-description: Sets up getaway travel preferences. Triggers when the user wants to set up getaway ("set up getaway", "set up my travel preferences", "run getaway onboarding") or to record airports, airline and hotel points balances, elite statuses, status goals, travel instruments (airline eCredits, vouchers, companion certificates, hotel free-night certificates), credit cards held (Amex Platinum, Chase Sapphire Reserve), travel documents (passports, residency, standing visas), layover preferences (minimize or explore, connection floor, long-stop cities), or avoid lists for award planning. Auto-fills from AwardWallet, Gmail, and logged-in airline and bank sites; nothing is written until the form's Submit. Refreshing balances already on file is /getaway:refresh.
+description: Sets up getaway travel preferences. Triggers on "set up getaway", "set up my travel preferences", or recording airports, points balances, elite statuses, status goals, travel instruments, credit cards, travel documents, layover preferences, or avoid lists for award planning.
 allowed-tools: Bash(jq:*), Bash(op:*), Bash(gog:*), Bash(cookiesync:*), Bash(uv:*), Agent
 ---
 
@@ -10,7 +10,8 @@ Onboarding collects the user's airports, balances — airline and hotel
 programs alike — elite statuses, status goals, travel instruments,
 credit cards held, travel documents — passports, residency, standing
 visas — and avoid lists and writes them in one pass. It is
-optional: the user may skip it and plan on the neutral template. The
+optional: the user may skip it and plan on the neutral template.
+Refreshing balances already on file is /getaway:refresh. The
 CLI shorthand throughout:
 
 ```bash
