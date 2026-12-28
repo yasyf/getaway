@@ -3,7 +3,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from captain_hook import Allow, Event, Input, T, Warn, nudge
+from captain_hook import Allow, Event, Input, T, Tool, ToolInput, Warn, nudge
 
 CLI_DIR = Path(__file__).resolve().parent.parent.parent / "cli"
 
@@ -24,18 +24,28 @@ def prefs_unconfigured() -> bool:
 
 nudge(
     ONBOARD,
-    when=lambda evt: evt.ctx.t.has_skill("getaway", "getaway:getaway", "getaway:refresh") and prefs_unconfigured(),
+    only_if=[Tool("Skill"), ToolInput(skill=r"^getaway:(getaway|refresh)$")],
+    when=lambda _: prefs_unconfigured(),
     events=Event.PostToolUse,
     max_fires=1,
     tests={
-        Input(transcript=[T.assistant(T.tool("Skill", skill="getaway:getaway", args="SFO to Tokyo in September"))]): Warn(
+        Input(tool="Skill", tool_input={"skill": "getaway:getaway", "args": "SFO to Tokyo in September"}): Warn(
             pattern=r"getaway:onboard"
         ),
-        Input(transcript=[T.assistant(T.tool("Skill", skill="getaway:refresh", args="refresh my balances"))]): Warn(
+        Input(tool="Skill", tool_input={"skill": "getaway:refresh", "args": "refresh my balances"}): Warn(
             pattern=r"getaway:onboard"
         ),
-        Input(transcript=[T.assistant(T.tool("Skill", skill="getaway:onboard"))]): Allow(),
-        Input(transcript=[T.assistant(T.tool("Bash", command="git status"))]): Allow(),
-        Input(transcript=[]): Allow(),
+        Input(
+            tool="Skill",
+            tool_input={"skill": "getaway:getaway", "args": "SFO to Tokyo in September"},
+            commands={"uv run": '{"configured":true}'},
+        ): Allow(),
+        Input(tool="Skill", tool_input={"skill": "getaway:onboard"}): Allow(),
+        Input(
+            tool="Bash",
+            command="git status",
+            transcript=[T.assistant(T.tool("Skill", skill="getaway:getaway", args="SFO to Tokyo in September"))],
+        ): Allow(),
+        Input(tool="Bash", command="git status"): Allow(),
     },
 )
