@@ -1,6 +1,6 @@
 ---
 name: getaway
-description: Plans award trips on points or miles: flights via seats.aero, hotel awards via rooms.aero. Triggers on a trip ask with places and dates or an open-ended getaway, award availability by region, open jaws, creative routings, cash hops, mileage programs compared, booking links or taxes, resuming a trip.
+description: Plans award trips on points or miles. Flights via seats.aero, hotel awards via rooms.aero. Triggers on a trip ask with places and dates or an open-ended getaway, award availability by region, open jaws, creative routings, cash hops, mileage programs compared, booking links or taxes, resuming a trip.
 allowed-tools: Bash(uv:*), Bash(op:*), Agent, Workflow
 ---
 

@@ -30,6 +30,7 @@ jobs:
             dir=$(basename "$(dirname "$f")")
             name=$(sed -n '2,/^---$/p' "$f" | sed -n 's/^name: *//p' | head -1)
             test "$name" = "$dir" || { echo "frontmatter name '$name' != directory '$dir' in $f" >&2; exit 1; }
+            sed -n '2,/^---$/p' "$f" | sed '$d' | ruby -ryaml -e 'YAML.safe_load(STDIN.read)' || { echo "frontmatter is not strict YAML in $f" >&2; exit 1; }
             sed -n '2,/^---$/p' "$f" | grep -q '^description: ' || { echo "missing description in $f" >&2; exit 1; }
             test "$(sed -n '2,/^---$/p' "$f" | sed -n 's/^description: //p' | head -1 | tr -d '\n' | wc -c)" -le 300 || { echo "description over 300 bytes in $f" >&2; exit 1; }
             test "$(wc -c < "$f")" -le "${max_bytes[$dir]}" || { echo "$f over ${max_bytes[$dir]} bytes" >&2; exit 1; }
