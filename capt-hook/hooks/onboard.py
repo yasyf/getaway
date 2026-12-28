@@ -7,10 +7,13 @@ from captain_hook import Allow, Event, Input, T, Tool, ToolInput, Warn, nudge
 
 CLI_DIR = Path(__file__).resolve().parent.parent.parent / "cli"
 
+ONBOARD_MAX_BYTES = 120
 ONBOARD = (
     "Travel preferences are not configured yet. "
     "Invoke `/getaway:onboard` to run first-run onboarding before planning a trip."
 )
+if len(ONBOARD.encode("utf-8")) > ONBOARD_MAX_BYTES:
+    raise ValueError(f"ONBOARD notice exceeds {ONBOARD_MAX_BYTES} bytes")
 
 
 def prefs_unconfigured() -> bool:
@@ -24,11 +27,12 @@ def prefs_unconfigured() -> bool:
 
 nudge(
     ONBOARD,
-    only_if=[Tool("Skill"), ToolInput(skill=r"^getaway:(getaway|refresh)$")],
+    only_if=[Tool("Skill"), ToolInput(skill=r"\Agetaway(?::(?:getaway|refresh))?\Z")],
     when=lambda _: prefs_unconfigured(),
     events=Event.PostToolUse,
     max_fires=1,
     tests={
+        Input(tool="Skill", tool_input={"skill": "getaway"}): Warn(pattern=r"getaway:onboard"),
         Input(tool="Skill", tool_input={"skill": "getaway:getaway", "args": "SFO to Tokyo in September"}): Warn(
             pattern=r"getaway:onboard"
         ),
