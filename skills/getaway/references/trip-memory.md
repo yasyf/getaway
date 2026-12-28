@@ -1,0 +1,5 @@
+# Trip memory
+
+Every trip owns a directory, `~/.getaway/trips/<slug>/`. `trip.json` is the canonical memory: the verbatim `ask`, `window`, `cabin`, `party`, `vibe`, `avoid_final_destinations`, the `plan` — its ordered `legs` (each an intent), the `preferences` and `constraints` branches, and optional `sources` and `lodging` — the `judgment` profile, and the `decisions` log. `~/.getaway/trips/current` is a plain-text slug pointer any agent reads without the CLI.
+
+Artifacts namespace by leg — `legs/outbound/sweep-<label>.json`, `legs/return/shortlist.json` — with the journey-scoped ones (`expand.json`, `assess.json`, `stays.json`, `finalists.json`) beside them, and `checkpoints.json` stamps every graph node with input fingerprints and a TTL, all CLI-computed. Editing the window or an avoid list invalidates exactly the dependent nodes; an untouched plan stays fresh. That is the resume guarantee: a killed or resumed session re-runs the same walker and every fresh node skips wholesale, spending zero quota.

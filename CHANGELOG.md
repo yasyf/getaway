@@ -47,6 +47,13 @@ annotated outbounds. This is a clean cutover: a pre-v2
 onboarding, and in-flight v1 trips are discarded, not migrated.
 
 ### Changed
+- The `getaway` and `onboard` skills load a short entry point that keeps
+  setup, auth, exit codes, quota, and the write and orchestration rules,
+  and points to references for the rest. The detail moved word for word
+  into `skills/getaway/references/` (answer first, the deep path and
+  canonical walk, routing shapes, the CLI map, trip memory, and the
+  orchestration ladder) and `skills/onboard/references/` (Gmail
+  auto-fill, balances from logins, and the form). `refresh` is unchanged.
 - `getaway options` picks rows on the stated dates first, as long as
   they can seat the party, and fills the remaining slots from padded
   dates. Options are ordered in-window, then nonstop, then fewest

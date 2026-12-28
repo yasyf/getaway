@@ -46,7 +46,7 @@ as if it had never spawned. Success folds in. Every enhancer obeys:
    remaining seats, cache age, booking links. Zero targets exits 0 with
    `{"targets": []}`; skip the rest.
 2. Group targets by program and auth lane. The cookie grant is
-   session-wide: when the stays tap (SKILL.md step 7) already ran, no
+   session-wide: when the stays tap ([deep-path.md](deep-path.md) step 7) already ran, no
    second tap is needed; otherwise prime once at the main level before
    any spawn — `cookiesync auth --reason "getaway: award verification
    from <host1>, <host2>, …"`.
